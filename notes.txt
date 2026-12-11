@@ -197,3 +197,19 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   camera's (the status bar) are fixed on that band.
 - Harness (Acts 2 and 4): status-bar sprite pictures drawn off their spot 48,544 -> 2,284
   of 70,212; the rest are playfield sprites just under the bar (correctly glided).
+
+## Dec 11, 2026: engine 826fbbf -> a24b60f (same as Mega Man 2 and DD2)
+
+- Why: start of the "like Mega Man 2" plan: engine, then CachyOS packaging, then
+  GPU layers, then the Plasma/CRT TV mode (MM2_lessons_Dec3.txt 3, 4b, 2).
+- The new engine adds the GPU-layer hook (present_layers, not used by NG1 yet),
+  generic layouts for PS3/clone pads SDL doesn't know, 59.94 frames a second
+  at 240 pictures, in-between pictures dropped only when they would make a
+  frame late, display presets + VSync lock for 60 Hz TVs.
+- Checked before the build: header changes are additions only; ng1_extras.c
+  (designated initializer) compile-checks clean with -Wall -Wextra against
+  a24b60f's headers. DD2 made the same jump and played fine.
+- Also added tools/release/make_appimage.sh (the AppImage Builder needs it;
+  local test build with the system's SDL). To be replaced by MM2's CachyOS
+  build-appimage.sh recipe (sdl2-compat + SDL3 inside) in the packaging step.
+- Play test after the engine update: see the checklist given in the chat.
