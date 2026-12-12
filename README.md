@@ -95,9 +95,8 @@ and turn on the TV's pixel shift if it has one.
 
 ## Recommended settings
 
-**High-refresh monitor? Set Pictures per second to 240 (or 180) and turn VSync Off**
-(with FreeSync/G-Sync). VSync starts On, which suits 60 Hz monitors but makes the
-extra pictures stutter.
+**Pick your screen first:** menu **Smooth motion -> Screen** (see "Monitor or TV?"
+above) sets pictures per second, VSync and scaling in one go.
 
 The game starts with these already on, except two you set yourself:
 **Pictures per second** starts at 60, because only high-refresh monitors
@@ -107,11 +106,14 @@ menu:
 
 | Menu | Setting | Recommended |
 |---|---|---|
+| Smooth motion | Screen | **High-refresh monitor** or **60 Hz TV** (sets the rows below and VSync) |
+| Smooth motion | Even scrolling at 60 | **On** (at 60 pictures a second) |
 | Smooth motion | Pictures per second | **240** or **180** on a 240 Hz FreeSync/G-Sync monitor; your monitor's rate or lower otherwise; **60 (off)** on a 60 Hz monitor |
 | Smooth motion | Camera easing | **Softest+** (Softest or Gentle follow the game a little closer, Quick for the game's instant starts) |
 | Smooth motion | Character glide | **On** |
 | Smooth motion | Second core | **On** |
 | Picture | No sprite flicker | **On** |
+| Picture | Game over flash | **Steady** (the background stays calm after the last life; As the game: the bright colour cycling) |
 | Picture | Edge crop | **Standard** |
 | Graphics | VSync | **Off** with FreeSync/G-Sync; **On** without |
 | Display | Fullscreen | On (**F11** toggles) |

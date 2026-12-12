@@ -332,3 +332,19 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   PresentRate > 60 at power-on, whatever Screen says. Work+present median
   13.7 ms, 13% of frames over 20 ms (the 60.0988 vs 60.00 drift). Emulation
   on the i5: 8-10 ms a frame, fine.
+
+## Dec 12, 2026: game over flash (user's list item 2)
+
+- gameover_ppu.log / gameover_scroll.log: after the LAST life only (normal
+  deaths fade calmly, e.g. 3116-3241), frames 7798-7958 (2.7 s): background
+  palettes 1-3 (entries 5-7, 9-11, 13-15) slide one place along a colour
+  sequence every 5 frames (through 30/20 white, 3c/31/36/37 pastels); camera
+  still; sprite palettes unchanged; then GAME OVER (7959).
+- GameOverFlash (menu Picture -> Game over flash, default Steady):
+  gameover_flash_frame() in frame_end detects (start: all 9 change at once,
+  not from black, 3+ bright, sprites/backdrop same, camera still; confirm a
+  one-place slide within 8 frames; hold while changes are slides; release on
+  any other change, camera move, sprite palette change, 12 quiet frames);
+  gameover_flash_apply() in prepare puts the last normal background under
+  this frame's sprites (s_bg/s_bgop/s_comp; GPU layers and draw_smooth use
+  them). Simulated on the log: holds exactly 7798-7958, nothing else.

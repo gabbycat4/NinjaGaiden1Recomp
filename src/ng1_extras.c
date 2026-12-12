@@ -1187,6 +1187,81 @@ static void present_phase(void *ctx, double phase)
     s_phase = phase;
 }
 
+/* ---- game over flash (config GameOverFlash, menu Picture -> Game over flash) ----
+ * After the last life is lost (Dec 12, gameover_ppu.log frames 7798-7958),
+ * the game cycles the background's colours for 2.7 s before the GAME OVER
+ * screen: background palettes 1-3 (9 colours) slide one place along a
+ * sequence every 5 frames, through white and pastels - a bright strobe on
+ * a still screen. Normal deaths fade calmly and are not touched.
+ * Steady (default): while it runs, the background is the last normal one
+ * (the camera stands still; the sprites are drawn as the game draws them).
+ * Detected by palette alone: start = all 9 colours change at once (not from
+ * black), 3+ of them bright, sprite palettes and backdrop unchanged, camera
+ * still; confirmed by a one-place slide within 8 frames (else released);
+ * held while every change is a slide; released by any other change, the
+ * camera moving, a sprite palette change, or 12 frames without a slide.
+ * Simulated on the recording: holds exactly frames 7798-7958, nothing else
+ * in 8,242 frames (stage play, deaths, intro, game over screen). */
+enum { GOF_AS_GAME, GOF_STEADY, GOF_MODES };
+static int      s_goflash_saved = GOF_STEADY, s_goflash = GOF_STEADY;
+static int      s_gof_state, s_gof_wait;           /* 0 off, 1 started, 2 confirmed */
+static uint8_t  s_gof_prev[9], s_gof_spr[17];
+static bool     s_gof_prev_ok;
+static uint32_t s_gof_bg[NES_W * NES_H];
+static uint8_t  s_gof_bgop[NES_W * NES_H];
+
+static bool gof_bright(uint8_t v) { return (v >> 4) >= 2 && (v & 0x0F) <= 0x0C; }
+
+/* Once a frame (frame_end), before this frame's prepare: s_bg still holds
+ * the previous frame's background. */
+static void gameover_flash_frame(void)
+{
+    static const int IDX[9] = { 5, 6, 7, 9, 10, 11, 13, 14, 15 };
+    uint8_t cur[9], spr[17];
+    for (int i = 0; i < 9; ++i) cur[i] = cyc_render_palette(IDX[i]);
+    spr[0] = cyc_render_palette(0);
+    for (int i = 0; i < 16; ++i) spr[1 + i] = cyc_render_palette(16 + i);
+    bool still = s_cam_dx == 0 && s_cam_dy == 0;
+    if (s_goflash != GOF_STEADY || !s_gof_prev_ok) s_gof_state = 0;
+    else {
+        bool changed = memcmp(cur, s_gof_prev, 9) != 0;
+        bool slide = changed && memcmp(cur + 1, s_gof_prev, 8) == 0;
+        bool spr_same = memcmp(spr, s_gof_spr, 17) == 0;
+        if (s_gof_state) {
+            if (!still || !spr_same || (changed && !slide)) s_gof_state = 0;
+            else if (slide) { s_gof_state = 2; s_gof_wait = 0; }
+            else if (++s_gof_wait > (s_gof_state == 1 ? 8 : 12)) s_gof_state = 0;
+        }
+        if (!s_gof_state && changed && still && spr_same && s_have_comp) {
+            int differ = 0, bright = 0, black = 0;
+            for (int i = 0; i < 9; ++i) {
+                differ += cur[i] != s_gof_prev[i];
+                bright += gof_bright(cur[i]);
+                black += s_gof_prev[i] == 0x0F;
+            }
+            if (differ == 9 && bright >= 3 && black < 9) {
+                s_gof_state = 1;
+                s_gof_wait = 0;
+                memcpy(s_gof_bg, s_bg, sizeof(s_gof_bg));       /* the last normal background */
+                memcpy(s_gof_bgop, s_bgop, sizeof(s_gof_bgop));
+            }
+        }
+    }
+    memcpy(s_gof_prev, cur, 9);
+    memcpy(s_gof_spr, spr, 17);
+    s_gof_prev_ok = true;
+}
+
+/* In prepare, after compose: the held background under this frame's sprites. */
+static void gameover_flash_apply(void)
+{
+    if (!s_gof_state || s_goflash != GOF_STEADY) return;
+    memcpy(s_bg, s_gof_bg, sizeof(s_bg));
+    memcpy(s_bgop, s_gof_bgop, sizeof(s_bgop));
+    for (int i = 0; i < NES_W * NES_H; ++i)
+        s_comp[i] = (s_at[i] == 1 || (s_at[i] == 2 && !s_bgop[i])) ? s_spr[i] : s_bg[i];
+}
+
 enum { MIDCHR_HOLD = 30 };
 static int s_midchr_hold;   /* frames left showing the NES's own picture (mid-frame CHR) */
 
@@ -1215,6 +1290,7 @@ static void prepare(void)
         if (s_midchr_hold > 0) return;
     }
     if (s_unlimit || smooth) s_have_comp = compose(s_unlimit ? s_order : 0);
+    if (s_have_comp) gameover_flash_apply();
     if (s_have_comp && smooth) snapshot_sprites();
 }
 
@@ -1712,6 +1788,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "PresentRate"))    s_present_rate = s_rate_saved = clampi(v, 0, 1000);
     else if (!strcmp(key, "ScreenType"))     s_screen = s_screen_saved = clampi(v, 0, SCREEN_MODES - 1);
     else if (!strcmp(key, "Even60"))         s_even60 = s_even60_saved = v != 0;
+    else if (!strcmp(key, "GameOverFlash"))  s_goflash = s_goflash_saved = clampi(v, 0, GOF_MODES - 1);
     else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "SteadyShots"))    s_shots = s_shots_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
@@ -1734,6 +1811,7 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "PresentRate = %d\n", s_rate_saved);
     fprintf(f, "ScreenType = %d\n", s_screen_saved);
     fprintf(f, "Even60 = %d\n", s_even60_saved);
+    fprintf(f, "GameOverFlash = %d\n", s_goflash_saved);
     fprintf(f, "CharGlide = %d\n", s_glide_saved);
     fprintf(f, "SteadyShots = %d\n", s_shots_saved);
     fprintf(f, "EmuThread = %d\n", s_thread_saved);
@@ -1774,6 +1852,7 @@ static void power_on(void *ctx)
     s_frame = 0;
     s_prepared = -1;
     smooth_reset();
+    s_gof_state = 0; s_gof_prev_ok = false;
     if (s_scroll_log) { fprintf(s_scroll_log, "# power on\n"); fflush(s_scroll_log); }
 }
 
@@ -1782,6 +1861,7 @@ static void state_loaded(void *ctx)
     (void)ctx;
     s_prepared = -1;
     smooth_reset();
+    s_gof_state = 0; s_gof_prev_ok = false;
     if (s_scroll_log) { fprintf(s_scroll_log, "# state loaded at frame %ld\n", s_frame); fflush(s_scroll_log); }
 }
 
@@ -1792,6 +1872,7 @@ static void frame_end(void *ctx)
     s_phase = 0;
     s_extras.present_rate = (unsigned)s_present_rate;
     bands_frame();
+    gameover_flash_frame();
     glide_frame(s_nband > 0, s_cam_dx, s_cam_dy);
     static bool capture_on;
     if (!capture_on) {
@@ -1879,6 +1960,7 @@ static bool option(void *ctx, const char *name, const char *value)
 static const char *const RATE_CHOICES[] = { "60 (off)", "120", "180", "240" };
 static const int RATE_VALUES[] = { 0, 120, 180, 240 };
 static const char *const ORDER_CHOICES[] = { "Game's order", "Lower on screen in front" };
+static const char *const GOF_CHOICES[] = { "As the game", "Steady" };
 static const char *const EASE_CHOICES[] = { "Quick", "Gentle", "Softest", "Softest+" };
 static const char *const SCREEN_CHOICES[] = { "High-refresh monitor (240)", "60 Hz TV (plasma, CRT)" };
 static const char *const CROP_CHOICES[] = { "Off", "Standard", "More", "Custom (config.ini)" };
@@ -1927,6 +2009,10 @@ static const RecompRuntimeUiItem s_menu[] = {
     { "ng1.order", "Picture", "Overlapping sprites",
       "Which sprite is in front where two overlap (with No sprite flicker on).",
       RECOMP_RUNTIME_UI_CHOICE, 0, 1, 1, ORDER_CHOICES, 2, NULL },
+    { "ng1.goflash", "Picture", "Game over flash",
+      "After the last life the game flashes the background through bright colours for about 3 seconds "
+      "before GAME OVER. Steady: the background stays as it was. As the game: the flashing colours.",
+      RECOMP_RUNTIME_UI_CHOICE, 0, GOF_MODES - 1, 1, GOF_CHOICES, GOF_MODES, NULL },
     { "ng1.crop", "Picture", "Edge crop",
       "Hides the screen edges where the NES draws scrolling garbage. Standard: 8 pixels.",
       RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, CROP_CHOICES, 4, NULL },
@@ -1973,6 +2059,7 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
     else if (key_is(it, "ng1.thread")) *out = s_thread;
     else if (key_is(it, "ng1.shake")) *out = s_shake;
     else if (key_is(it, "ng1.order")) *out = s_order;
+    else if (key_is(it, "ng1.goflash")) *out = s_goflash;
     else if (key_is(it, "ng1.crop")) *out = crop_preset();
     else return 0;
     return 1;
@@ -2003,6 +2090,7 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
     else if (key_is(it, "ng1.thread")) s_thread = s_thread_saved = v != 0;
     else if (key_is(it, "ng1.shake")) { s_shake = s_shake_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng1.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
+    else if (key_is(it, "ng1.goflash")) { s_goflash = s_goflash_saved = clampi(v, 0, GOF_MODES - 1); s_gof_state = 0; s_prepared = -1; }
     else if (key_is(it, "ng1.crop")) {
         if (v < 0 || v > 2) return 0;              /* Custom: edit config.ini */
         s_crop = s_crop_saved = CROP_PRESETS[v];
