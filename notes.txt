@@ -426,3 +426,19 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   Green ninja (pal 3): 481 -> 366. Regression (measure/) unchanged: items
   598, Ryu 55, icon 156, status-line splits ~4,600.
 - Dec 12: MergeCopies removed again at the user's request (no visible difference). tools/dup_harness.c kept (it showed the copies are the game's).
+
+## Dec 12, 2026: 4-3 "shaking" gray wall, Soften fine patterns
+
+- RecompRuns/NG1-2026-12-12_1652 (marks: a start/stop flash on the brown
+  wall; the gray stone wall "shaking"). gray_ppu.log / gray_scroll.log (Ryu
+  standing still): palette, CHR banks and scroll identical for the last 700
+  frames; glide_harness: the redraw holds the wall exactly still. No shake in
+  the game or the redraw: thin high-contrast vertical stripes shimmer on a
+  sharp LED (a CRT blurred them); same sharpness feeds the start/stop flash.
+- SoftenPatterns (menu Picture -> Soften fine patterns: Off / Light /
+  Strong, default Off): soften_apply() in prepare after compose and the
+  game-over hold: playfield-band background pixels mixed with their 4
+  neighbours' mean (Light 35%, Strong 55%), status bar / sprites untouched;
+  sprite_check unaffected (it runs before). Not while the game-over hold
+  shows its (already softened) background. Not yet seen by the user.
+- Removed again the same day: the user saw no difference at the gray wall; it is the original game's look on a sharp screen. Left as is.
