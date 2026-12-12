@@ -1579,4 +1579,24 @@ static CycHostExtras s_extras = {
     .menu_callbacks  = NG1_MENU_CALLBACKS,
 };
 
-const CycHostExtras *cyc_host_extras(void) { return &s_extras; }
+/* Console pacing: plain 60.0988 frames a second, not the engine's 59.94 at
+ * 240 pictures. Measured Dec 11 (Act 2-1, 240, VSync off, ~140 s each):
+ * 59.94 dropped 455 in-between pictures (a 10 s choppy stretch, the second
+ * core missing 325 frames); 60 dropped 163, "runs incredibly". Set before the
+ * engine reads it (on its first frame); an explicit CYC_PACE_5994 in the
+ * environment still wins (CYC_PACE_5994=1 for the engine's 59.94).
+ * NOTE: this also turns off the engine's 60 Hz TV pacing (VSync, 60
+ * pictures). When the Plasma/CRT mode comes to NG1, limit this to 240. */
+static void ng1_pacing_default(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+#ifdef _WIN32
+    if (!getenv("CYC_PACE_5994")) _putenv_s("CYC_PACE_5994", "0");
+#else
+    setenv("CYC_PACE_5994", "0", 0);
+#endif
+}
+
+const CycHostExtras *cyc_host_extras(void) { ng1_pacing_default(); return &s_extras; }

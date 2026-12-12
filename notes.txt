@@ -213,3 +213,18 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   local test build with the system's SDL). To be replaced by MM2's CachyOS
   build-appimage.sh recipe (sdl2-compat + SDL3 inside) in the packaging step.
 - Play test after the engine update: see the checklist given in the chat.
+
+## Dec 11, 2026 (evening): plain 60 console pacing at 240 (59.94 off)
+
+- User: Act 2-1 lagged at 240 on engine a24b60f (start of level, then now and
+  then); with CYC_PACE_5994=0 "runs incredibly".
+- Logs (pace_2-1.log = 59.94, pace_2-1_60.log = 60; ~140 s each, 240, VSync
+  off): skipped in-between pictures 455 vs 163; frames the second core sat
+  out 325 vs 144 (59.94's bad stretch: frames ~4500-5100, ~10 s); >16 ms
+  gaps 18 vs 23 (60 has a few lone hitches, incl. one 72 ms). The first 5 s
+  of both are startup. Emulation cost unchanged from November (emu+ib
+  median ~10 ms both engines): the engine update did not make NG1 heavier.
+- Fix: ng1_extras.c sets CYC_PACE_5994=0 in cyc_host_extras() (before the
+  engine's first frame) unless the environment already sets it.
+  Side effect: the engine's 60 Hz TV pacing is off too; limit to 240 when
+  the Plasma/CRT mode comes.
