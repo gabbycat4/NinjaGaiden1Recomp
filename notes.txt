@@ -305,3 +305,30 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   no slow state pinned; one burst unpinned. Pinning is not the cause. Next
   suspect: schedutil clock speed; test with the performance governor.
 - User: Softest+ "seems better": now the default (CameraEasing 3).
+
+## Dec 12, 2026: Plasma / CRT "60 Hz TV" mode (from Mega Man 2, lessons 4b)
+
+- Menu Smooth motion -> "Screen" (config ScreenType 0 monitor / 1 TV) and
+  "Even scrolling at 60" (Even60, default 1). smooth_rate() = rate > 60 ||
+  Even60 replaces every MOTION "> 60" (glide, bands, shots, prepare's smooth,
+  present, GPU layers); second core / frame-end prepare / Second core row
+  stay "> 60".
+- TV: PresentRate 0, VSync on, integer scaling on, linear off (engine
+  cyc_host_display_set, weak), and PresentScale = largest whole scale whose
+  visible height fits display 0 (tv_scale: 4 on 1080, 3 on 768).
+- 60-pacing fix moved: ng1_pacing_default() now runs in power_on (after
+  config.ini, before the engine's first paced frame) and sets
+  CYC_PACE_5994=0 only for Screen = monitor, so TV keeps the engine's 60 Hz
+  display pacing (+ VSync lock). Switching Screen in the menu: restart.
+- README: Download (CachyOS AppImage, config beside the AppImage, Windows
+  v1.0.0 only) and "Monitor or TV? One switch" (with the XFCE compositor tip).
+- Compile-checked only when written; test on the plasma PC with
+  CYC_PACING_LOG (work + present ~16.7 ms per frame; 30+ = double sync).
+- Plasma test 1 (PlasmaTVtest/NG1-2026-12-12_0439, i5-4670K, 1024x768@60,
+  XFCE compositor off): VSync 1, one picture per frame, GPU layers 7,035 -
+  but "console paced at 60.0988": the TV pacing was off. Screen was still on
+  its Monitor default (fresh config: 60 pictures + engine VSync on), and the
+  pacing switch followed the Screen row. Fixed: CYC_PACE_5994=0 only when
+  PresentRate > 60 at power-on, whatever Screen says. Work+present median
+  13.7 ms, 13% of frames over 20 ms (the 60.0988 vs 60.00 drift). Emulation
+  on the i5: 8-10 ms a frame, fine.

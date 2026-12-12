@@ -39,12 +39,59 @@ the right one before it runs.
 Get the latest version from the
 [Releases page](https://github.com/gabbycat4/NinjaGaiden1Recomp/releases/latest):
 
-- **Windows:** `NinjaGaiden1Recomp-Windows-x64.zip`. Extract it, double-click
-  `ng1recomp.exe`.
 - **Linux:** `NinjaGaiden1Recomp-x86_64.AppImage`. Mark it executable
   (right-click, Properties, Permissions, or `chmod +x`), then double-click it.
+  It is built on CachyOS with a current SDL inside (native Wayland, better
+  controller support), so it needs a current system: CachyOS, Arch, the
+  latest Fedora and similar. On Ubuntu/Mint, build it yourself (see Building).
+  The game keeps its `config.ini` **next to the AppImage file**, so give it a
+  folder of its own.
+- **Windows:** v1.0.0's `NinjaGaiden1Recomp-Windows-x64.zip` stays on the
+  Releases page; newer versions are Linux only (they could not be tested on
+  Windows). Fork the repository and build it yourself if you like.
 
-The first time, the game asks for your ROM and checks it. No building needed.
+The first time, the game asks for your ROM and checks it.
+
+## Monitor or TV? One switch
+
+In the menu (Escape): **Smooth motion -> Screen**. Pick what you play on and
+the game sets everything else, then **restart the game** so the frame timing
+follows too:
+
+| Screen | What it sets | For |
+|---|---|---|
+| **High-refresh monitor (240)** | 240 pictures a second, VSync Off | an LCD / LED / OLED monitor of 120 Hz or more with FreeSync or G-Sync |
+| **60 Hz TV (plasma, CRT)** | 60 pictures a second (the TV's rate), VSync On, Integer scaling On, Linear filter Off, the picture size that fits the screen in whole pixels; Even scrolling at 60 | a plasma TV, a CRT, or any 60 Hz screen |
+
+**Why a plasma TV (or a CRT) wants 60, not 240.** A CRT or a plasma shows
+each picture as a short burst of light, so motion stays sharp to your eye.
+An LCD/LED monitor holds each picture until the next one and your eye smears
+it; the 240 pictures a second exist for those monitors. A TV's HDMI input
+takes 60 pictures a second, never 240: sending more with VSync off only tears.
+So on a TV the game runs at 60 with VSync on, and the console is paced at the
+TV's exact rate (60.00 or 59.94 instead of the NES's 60.0988), so no frame is
+ever skipped.
+
+**Even scrolling at 60** (on by default): the NES moves the camera 1, 2, 1, 2
+pixels a frame, which reads as a stuttering background on a sharp plasma or
+CRT. With it on, every frame shows the scenery at its even position (a
+quarter-pixel grid on the 4x picture) and the characters glide the same way.
+Turn it off for the NES's exact motion.
+
+**TV resolution:** the Screen switch picks the largest picture size that fits
+the screen's height in whole pixels: 4x (960 x 896) on 1080 lines, 3x (720 x
+672) on a 768-line plasma.
+
+**On the PC: no double VSync.** A desktop compositor that also syncs to the
+screen (XFCE's, by default) makes every other picture wait two refreshes: the
+game stutters at about 40 frames a second. On XFCE: *Settings -> Window
+Manager Tweaks -> Compositor*, untick *Enable display compositing* (or tick
+*Display fullscreen overlay windows directly* and play fullscreen with F11).
+
+**On the TV itself:** use *Game* mode, turn off motion smoothing, and set the
+picture size to *Just Scan* / *Screen Fit* (no overscan). Plasma screens can
+keep a faint image of things that never move (the status bar): take breaks,
+and turn on the TV's pixel shift if it has one.
 
 ## Recommended settings
 

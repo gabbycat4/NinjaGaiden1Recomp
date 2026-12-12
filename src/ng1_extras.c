@@ -116,6 +116,33 @@ static int  s_unlimit_saved = 1, s_unlimit = 1;
 static int  s_order_saved = 1, s_order = 1;
 static int  s_scale_saved = 4, s_scale = 4;
 static int  s_rate_saved, s_present_rate;          /* 0: 60 pictures a second */
+/* Screen (menu Smooth motion -> Screen, config ScreenType, Dec 12; from Mega
+ * Man 2): one switch for the kind of display. 0 high-refresh monitor: 240
+ * pictures a second, VSync off (FreeSync/G-Sync), the console at its own
+ * 60.0988 (ng1_pacing_default). 1 60 Hz TV (plasma, CRT): the NES's own 60,
+ * VSync on (the engine then paces the console at the TV's exact rate and
+ * VSync is the clock), integer scaling on, linear filter off, and the
+ * picture scale that fits the screen's height in whole pixels (3 on a
+ * 768-line plasma). A plasma or CRT shows motion sharply by itself and its
+ * HDMI input takes 60 Hz only: extra pictures would only tear. */
+enum { SCREEN_MONITOR, SCREEN_TV, SCREEN_MODES };
+static int  s_screen_saved = SCREEN_MONITOR, s_screen = SCREEN_MONITOR;
+/* Even scrolling at 60 (config Even60, default 1): the eased camera and the
+ * character glide also at 60 pictures a second, one picture per frame at the
+ * eased position (quarter-pixel grid of the 4x picture). On a plasma the
+ * NES's own 1,2,1,2 px camera steps read as a stuttering background. */
+static int  s_even60_saved = 1, s_even60 = 1;
+/* Motion smoothing on: extra pictures, or even scrolling at 60. (The second
+ * core and the frame-end prepare stay "> 60": they are about extra pictures.) */
+static bool smooth_rate(void) { return s_present_rate > 60 || s_even60; }
+#if defined(__GNUC__)
+/* the window's settings (cyc_sdl.c); absent in builds without a window */
+extern void cyc_host_display_set(int vsync, int integer_scale, int linear_filter) __attribute__((weak));
+#define NG1_HAVE_DISPLAY_SET (cyc_host_display_set != NULL)
+#else
+#define NG1_HAVE_DISPLAY_SET 0
+static void cyc_host_display_set(int vsync, int integer_scale, int linear_filter) { (void)vsync; (void)integer_scale; (void)linear_filter; }
+#endif
 static int  s_glide_saved = 1, s_glide = 1;
 static int  s_thread_saved = 1, s_thread = 1;
 static int  s_shake_saved = 0, s_shake = 0;       /* ScreenShake: 1 as the game, 0 (default) steady */     /* EmuThread: next frame on a 2nd core during in-between pictures */
@@ -992,7 +1019,7 @@ static void snapshot_sprites(void)
 static void sprite_glide_offset(int slot, double phase, double *gx, double *gy)
 {
     *gx = *gy = 0;
-    if (!(s_glide && s_present_rate > 60)) return;
+    if (!(s_glide && smooth_rate())) return;
     {   /* On a band other than the camera's (the status bar: the item box's
          * icon is a sprite): fixed on that band, never glided. The game
          * keeps it still on screen; glided as a character it looked like it
@@ -1039,14 +1066,14 @@ static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
         int b = s_line_band[yo];
         /* up/down: the row shows the band's line koy/k above it (trailing
          * the camera, at most 8 px: under the edge crop), kept inside the band */
-        int koy = s_present_rate > 60 && b >= 0 ? (int)lround(band_offset_y(b, s_phase) * k) : 0;
+        int koy = smooth_rate() && b >= 0 ? (int)lround(band_offset_y(b, s_phase) * k) : 0;
         int yn = floordiv(c.top * k + y - koy, k);
         if (b >= 0) {
             int y1 = b + 1 < s_nband ? s_band[b + 1].start : NES_H;
             yn = clampi(yn, s_band[b].start, y1 - 1);
         }
         yn = clampi(yn, 0, NES_H - 1);
-        double off = (s_present_rate > 60 ? band_offset(b, s_phase) : 0) + shake_off(b);
+        double off = (smooth_rate() ? band_offset(b, s_phase) : 0) + shake_off(b);
         int ko = (int)lround(off * k);
         if (y && yn == prev_src && ko == prev_ko) {   /* the same as the row above */
             memcpy(o, o - ow, (size_t)ow * sizeof(*o));
@@ -1107,7 +1134,7 @@ static void draw_smooth(uint32_t *out, int ow, int oh, int k, Crop c)
         }
     }
     /* steady shots: behind every sprite of the frame (drawn last, s_taken) */
-    for (int i = 0; s_shots && s_glide && s_present_rate > 60 && i < s_nshot; ++i) {
+    for (int i = 0; s_shots && s_glide && smooth_rate() && i < s_nshot; ++i) {
         const SteadyShot *sh = &s_shot[i];
         uint8_t ob[4] = { (uint8_t)sh->y, sh->tile, sh->attr, 0 };
         const uint8_t *o = ob;
@@ -1173,7 +1200,7 @@ static void prepare(void)
     s_have_comp = false;
     if (!grab_native()) return;
     if (count_bands() >= CINEMA_BANDS) return;           /* cinema: as the NES drew it */
-    bool smooth = (s_present_rate > 60 && s_nband > 0) || shake_active();
+    bool smooth = (smooth_rate() && s_nband > 0) || shake_active();
     /* Ninja Gaiden's cinema scenes are letterboxed (few bands) but switch the
      * sprites' CHR bank mid-frame (picture sprites, then the text's font): a
      * redraw from the frame-end CHR shows font tiles over the picture. The
@@ -1235,7 +1262,7 @@ static const uint32_t *present(void *ctx, int *width, int *height)
     Crop c = s_crop;
     int ow = (NES_W - c.left - c.right) * k, oh = (NES_H - c.top - c.bottom) * k;
     if (ow <= 0 || oh <= 0) return NULL;
-    if (s_have_comp && ((s_present_rate > 60 && s_nband > 0) || shake_active())) {
+    if (s_have_comp && ((smooth_rate() && s_nband > 0) || shake_active())) {
         draw_smooth(s_big, ow, oh, k, c);
         *width = ow;
         *height = oh;
@@ -1300,14 +1327,14 @@ static void ly_build(void)
 {
     s_ly_ok = false;
     ++s_ly_ver;
-    s_ly_smooth = s_have_comp && ((s_present_rate > 60 && s_nband > 0) || shake_active());
+    s_ly_smooth = s_have_comp && ((smooth_rate() && s_nband > 0) || shake_active());
     if (!s_ly_smooth) {
         const uint32_t *src = s_have_comp ? s_comp : s_native;
         for (int i = 0; i < NES_W * NES_H; ++i) s_ly_pic[i] = src[i] | 0xFF000000u;
         s_ly_ok = true;
         return;
     }
-    if (s_shots && s_glide && s_present_rate > 60 && s_nshot > 0) return;   /* CPU picture this frame */
+    if (s_shots && s_glide && smooth_rate() && s_nshot > 0) return;   /* CPU picture this frame */
     Crop c = s_crop;
     s_ly_nrun = 0;
     for (int y = c.top; y <= NES_H - 1 - c.bottom; ++y) {
@@ -1425,8 +1452,8 @@ static int ly_background(CycLayer *L, int n, int max, bool opaque, int k, Crop c
     for (int r = 0; r < s_ly_nrun; ++r) {
         const LyRun *R = &s_ly_run[r];
         int b = R->b;
-        double off = (s_present_rate > 60 ? band_offset(b, s_phase) : 0) + shake_off(b);
-        double offy = s_present_rate > 60 && b >= 0 ? band_offset_y(b, s_phase) : 0;
+        double off = (smooth_rate() ? band_offset(b, s_phase) : 0) + shake_off(b);
+        double offy = smooth_rate() && b >= 0 ? band_offset_y(b, s_phase) : 0;
         /* whole picture pixels, rounded as draw_smooth rounds them (lround):
          * the graphics card would round half-way positions the other way */
         int ko = (int)lround(off * k), koy = (int)lround(offy * k);
@@ -1683,6 +1710,8 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "SpriteOrder"))    s_order = s_order_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "PresentScale"))   s_scale = s_scale_saved = clampi(v, 1, SCALE_MAX);
     else if (!strcmp(key, "PresentRate"))    s_present_rate = s_rate_saved = clampi(v, 0, 1000);
+    else if (!strcmp(key, "ScreenType"))     s_screen = s_screen_saved = clampi(v, 0, SCREEN_MODES - 1);
+    else if (!strcmp(key, "Even60"))         s_even60 = s_even60_saved = v != 0;
     else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "SteadyShots"))    s_shots = s_shots_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
@@ -1703,6 +1732,8 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "SpriteOrder = %d\n", s_order_saved);
     fprintf(f, "PresentScale = %d\n", s_scale_saved);
     fprintf(f, "PresentRate = %d\n", s_rate_saved);
+    fprintf(f, "ScreenType = %d\n", s_screen_saved);
+    fprintf(f, "Even60 = %d\n", s_even60_saved);
     fprintf(f, "CharGlide = %d\n", s_glide_saved);
     fprintf(f, "SteadyShots = %d\n", s_shots_saved);
     fprintf(f, "EmuThread = %d\n", s_thread_saved);
@@ -1711,9 +1742,35 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "HideMouse = %d\n", s_hide_mouse);
 }
 
+/* Console pacing on a high-refresh monitor: plain 60.0988 frames a second,
+ * not the engine's 59.94 at 240 pictures. Measured Dec 11 (Act 2-1, 240,
+ * VSync off, ~140 s each): 59.94 dropped 455 in-between pictures (a 10 s
+ * choppy stretch); 60 dropped 163, "runs incredibly". The engine reads
+ * CYC_PACE_5994 once, on its first frame, and the same switch holds its 60 Hz
+ * TV pacing (VSync, 60 pictures: the console at the TV's exact rate), so it
+ * is set here - after config.ini, before the first frame - only when the
+ * game starts with in-between pictures (PresentRate above 60), whatever the
+ * Screen row says: a fresh config (60 pictures, the engine's VSync on) is a
+ * TV setup and keeps the TV pacing (Dec 12: the plasma ran at 60.0988 with
+ * Screen still on its Monitor default). Switching in the menu: restart for
+ * the pacing to follow. An explicit CYC_PACE_5994 in the environment wins. */
+static void ng1_pacing_default(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    if (s_present_rate <= 60) return;
+#ifdef _WIN32
+    if (!getenv("CYC_PACE_5994")) _putenv_s("CYC_PACE_5994", "0");
+#else
+    setenv("CYC_PACE_5994", "0", 0);
+#endif
+}
+
 static void power_on(void *ctx)
 {
     (void)ctx;
+    ng1_pacing_default();
     s_frame = 0;
     s_prepared = -1;
     smooth_reset();
@@ -1823,10 +1880,22 @@ static const char *const RATE_CHOICES[] = { "60 (off)", "120", "180", "240" };
 static const int RATE_VALUES[] = { 0, 120, 180, 240 };
 static const char *const ORDER_CHOICES[] = { "Game's order", "Lower on screen in front" };
 static const char *const EASE_CHOICES[] = { "Quick", "Gentle", "Softest", "Softest+" };
+static const char *const SCREEN_CHOICES[] = { "High-refresh monitor (240)", "60 Hz TV (plasma, CRT)" };
 static const char *const CROP_CHOICES[] = { "Off", "Standard", "More", "Custom (config.ini)" };
 static const Crop CROP_PRESETS[] = { { 0, 0, 0, 0 }, { 8, 8, 8, 8 }, { 12, 12, 12, 12 } };
 
 static const RecompRuntimeUiItem s_menu[] = {
+    { "ng1.screen", "Smooth motion", "Screen",
+      "What you play on. High-refresh monitor: 240 pictures a second, VSync off - for an LCD/LED/OLED "
+      "monitor of 120 Hz or more with FreeSync or G-Sync. 60 Hz TV: for a plasma TV, a CRT or any 60 Hz "
+      "screen - the NES's own 60 frames, VSync on, whole-pixel scaling sized to the screen. Sets the rows "
+      "below and Graphics; restart the game afterwards so the frame timing follows too.",
+      RECOMP_RUNTIME_UI_CHOICE, 0, SCREEN_MODES - 1, 1, SCREEN_CHOICES, SCREEN_MODES, NULL },
+    { "ng1.even60", "Smooth motion", "Even scrolling at 60",
+      "At 60 pictures a second (60 Hz TV, plasma, CRT): the scenery moves at an even speed and the "
+      "characters glide, in quarter-pixel steps, instead of the NES's uneven 1 and 2 pixel jumps "
+      "that look like stutter on a sharp screen. Off: exactly as the NES moved them.",
+      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
     { "ng1.rate", "Smooth motion", "Pictures per second",
       "Extra pictures between the NES's 60 frames: the scenery and "
       "the characters glide a fraction of a pixel in each. 240 or 180 suit a 240 Hz FreeSync/G-Sync monitor.",
@@ -1875,6 +1944,19 @@ static int crop_preset(void)
     return 3;
 }
 
+/* The largest whole picture scale whose visible height (240 lines minus the
+ * crop) fits the screen: 4 on 1080 lines, 3 on a 768-line plasma. */
+static int tv_scale(void)
+{
+    int k = 4;
+#ifdef CYC_WITH_SDL
+    SDL_DisplayMode m;
+    int vis = NES_H - s_crop.top - s_crop.bottom;
+    if (vis > 0 && SDL_GetCurrentDisplayMode(0, &m) == 0 && m.h > 0) k = clampi(m.h / vis, 1, SCALE_MAX);
+#endif
+    return k;
+}
+
 static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
 {
     (void)ctx;
@@ -1884,6 +1966,8 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
         for (int i = 0; i < 4; ++i) if (RATE_VALUES[i] == s_present_rate) *out = RATE_VALUES[i];
     }
     else if (key_is(it, "ng1.glide")) *out = s_glide;
+    else if (key_is(it, "ng1.screen")) *out = s_screen;
+    else if (key_is(it, "ng1.even60")) *out = s_even60;
     else if (key_is(it, "ng1.ease")) *out = s_ease;
     else if (key_is(it, "ng1.shots")) *out = s_shots;
     else if (key_is(it, "ng1.thread")) *out = s_thread;
@@ -1904,6 +1988,16 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
         s_prepared = -1;
     }
     else if (key_is(it, "ng1.glide")) s_glide = s_glide_saved = v != 0;
+    else if (key_is(it, "ng1.even60")) { s_even60 = s_even60_saved = v != 0; s_prepared = -1; }
+    else if (key_is(it, "ng1.screen")) {
+        s_screen = s_screen_saved = clampi(v, 0, SCREEN_MODES - 1);
+        bool tv = s_screen == SCREEN_TV;
+        s_present_rate = s_rate_saved = tv ? 0 : 240;
+        s_extras.present_rate = (unsigned)s_present_rate;
+        if (tv) s_scale = s_scale_saved = tv_scale();
+        s_prepared = -1;
+        if (NG1_HAVE_DISPLAY_SET) cyc_host_display_set(tv ? 1 : 0, tv ? 1 : -1, 0);   /* VSync, integer scale, linear filter */
+    }
     else if (key_is(it, "ng1.ease")) s_ease = s_ease_saved = clampi(v, 0, 3);
     else if (key_is(it, "ng1.shots")) s_shots = s_shots_saved = v != 0;
     else if (key_is(it, "ng1.thread")) s_thread = s_thread_saved = v != 0;
@@ -1921,8 +2015,10 @@ static int menu_enabled(void *ctx, const RecompRuntimeUiItem *it)
 {
     (void)ctx;
     if (key_is(it, "ng1.order")) return s_unlimit;
-    if (key_is(it, "ng1.glide") || key_is(it, "ng1.thread") || key_is(it, "ng1.ease")) return s_present_rate > 60;
-    if (key_is(it, "ng1.shots")) return s_present_rate > 60 && s_glide;
+    if (key_is(it, "ng1.thread")) return s_present_rate > 60;
+    if (key_is(it, "ng1.glide") || key_is(it, "ng1.ease")) return smooth_rate();
+    if (key_is(it, "ng1.even60")) return s_present_rate <= 60;
+    if (key_is(it, "ng1.shots")) return smooth_rate() && s_glide;
     return 1;
 }
 
@@ -1955,24 +2051,4 @@ static CycHostExtras s_extras = {
     .menu_callbacks  = NG1_MENU_CALLBACKS,
 };
 
-/* Console pacing: plain 60.0988 frames a second, not the engine's 59.94 at
- * 240 pictures. Measured Dec 11 (Act 2-1, 240, VSync off, ~140 s each):
- * 59.94 dropped 455 in-between pictures (a 10 s choppy stretch, the second
- * core missing 325 frames); 60 dropped 163, "runs incredibly". Set before the
- * engine reads it (on its first frame); an explicit CYC_PACE_5994 in the
- * environment still wins (CYC_PACE_5994=1 for the engine's 59.94).
- * NOTE: this also turns off the engine's 60 Hz TV pacing (VSync, 60
- * pictures). When the Plasma/CRT mode comes to NG1, limit this to 240. */
-static void ng1_pacing_default(void)
-{
-    static int done;
-    if (done) return;
-    done = 1;
-#ifdef _WIN32
-    if (!getenv("CYC_PACE_5994")) _putenv_s("CYC_PACE_5994", "0");
-#else
-    setenv("CYC_PACE_5994", "0", 0);
-#endif
-}
-
-const CycHostExtras *cyc_host_extras(void) { ng1_pacing_default(); return &s_extras; }
+const CycHostExtras *cyc_host_extras(void) { return &s_extras; }
