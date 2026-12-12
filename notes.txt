@@ -304,3 +304,4 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
 - Slow state hunt: 8 unattended 30 s launches (pin_on_*/pin_off_*.log):
   no slow state pinned; one burst unpinned. Pinning is not the cause. Next
   suspect: schedutil clock speed; test with the performance governor.
+- User: Softest+ "seems better": now the default (CameraEasing 3).

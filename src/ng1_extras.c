@@ -302,18 +302,18 @@ enum { EASE_N = 4, EASE_MAX = 10 };
 typedef struct { double x, d0, v; double hist[EASE_MAX]; bool valid; double run; } BandMotion;
 /* CameraEasing (menu "Camera easing"): 0 Quick - the average of the last 4
  * steps, pulled toward one step behind (starts at full speed at once, like
- * the game); 1 Gentle / 2 Softest (default) / 3 Softest+ - the picture follows
+ * the game); 1 Gentle / 2 Softest / 3 Softest+ (default) - the picture follows
  * the moving average of the game's last 6 / 8 / 10 positions: a start ramps up over
  * 6 / 8 frames (0.33, 0.5, 0.83, 1.0, 1.33, 1.5 px a frame) and a stop ramps
  * down the same way, a run is exactly 1.50 px a frame (the 1,2,1,2 rhythm
  * averages out), never past the game and at most 4 / 5.5 px behind (under the
  * edge crop; Softest+ 6.75 px - 12 frames would be 8.25, past the 8 px crop;
- * windows stay even so the 1,2,1,2 rhythm averages to 1.5). Default Softest since Dec 12 (user: it ends the start/stop
+ * windows stay even so the 1,2,1,2 rhythm averages to 1.5). Default Softest+ since Dec 12 (Softest before that) (user: it ends the start/stop
  * flash on an LED; Gentle still showed it). Ninja Gaiden's camera goes from rest to full speed in one
  * frame; at 240 pictures a second the fine fences showed that as a flash.
  * Characters use the same easing, so Ryu running with the camera stays where
  * the game puts him on screen. */
-static int s_ease = 2, s_ease_saved = 2;
+static int s_ease = 3, s_ease_saved = 3;
 /* Only the scenery (the scroll bands) eases gently; characters keep the
  * quick easing, so Ryu and the enemies are drawn where they are (with
  * the gentle easing on characters too, a fast enemy was drawn up to 13 px

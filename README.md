@@ -61,7 +61,7 @@ menu:
 | Menu | Setting | Recommended |
 |---|---|---|
 | Smooth motion | Pictures per second | **240** or **180** on a 240 Hz FreeSync/G-Sync monitor; your monitor's rate or lower otherwise; **60 (off)** on a 60 Hz monitor |
-| Smooth motion | Camera easing | **Gentle** (Softest for even softer starts and stops, Quick for the game's instant starts) |
+| Smooth motion | Camera easing | **Softest+** (Softest or Gentle follow the game a little closer, Quick for the game's instant starts) |
 | Smooth motion | Character glide | **On** |
 | Smooth motion | Second core | **On** |
 | Picture | No sprite flicker | **On** |
@@ -79,7 +79,7 @@ Settings are saved in `config.ini` beside the program.
   two busy threads on separate CPU cores by itself (`CYC_PIN=0` turns that
   off); on Windows, try 180 if 240 isn't steady.
 - **Starting and stopping looks like a flash on fine patterns:** set
-  Camera easing to Gentle or Softest.
+  Camera easing to Softest+ (the default).
 - **The controller stops responding:** a controller that was connected for a
   long time can stop sending input: unplug it and plug it back in.
 - **The sound comes out of a PS4 controller:** a wired PS4 controller is also
