@@ -588,7 +588,7 @@ enum { GL_MAX = 128, GL_GHOST_FRAMES = 2 };
  * (Contra draws every player shot only every other frame: in the recorded
  * Stage 1 the rifle bullet was in OAM on alternate frames 10,356 times and
  * on two frames in a row never). */
-typedef struct { int y, x; uint8_t tile, attr, age, small, blinker; } GlSprite;
+typedef struct { int y, x; uint8_t tile, attr, age, small, blinker, still, anchor; } GlSprite;   /* still: frames at this screen spot (max 255); anchor: status-bar sprite */
 static GlSprite s_gl_prev[GL_MAX];
 /* Each character's eased world motion (like the bands), across and up/down:
  * the soldiers walk in uneven 1,0,1,1,0 px steps, Ryu runs 1,2,1,2, falling
@@ -610,6 +610,13 @@ static int  s_shots_saved = 0, s_shots = 0;   /* off: Ninja Gaiden has no every-
 static int      s_gl_prev_n, s_gliding;
 static int8_t   s_gdx[64], s_gdy[64];    /* per slot: its character's movement in the world this frame */
 static bool     s_gl_ok[64];
+/* Status-bar sprites (the item icon): on a band other than the camera's
+ * and still on screen (glide_frame, "anchored"). Dec 12: the
+ * old rule (any sprite whose line is on the status bar's band) also caught
+ * the tops of characters jumping up there (Ryu, the green ninja in 4-2, the
+ * birds): top held, rest glided - split by up to 4.6 px (split_harness). */
+static bool     s_hud_spr[64];
+static int      s_gl_age;   /* glide frames since smooth_reset (anchoring right after a reset) */
 /* Camera lag. Ninja Gaiden places some objects (the item lanterns, tiles
  * $ED-$FB, and others) with the PREVIOUS frame's camera: the camera steps
  * 1,2,1,2 and a lantern standing still moves -2,-1,-2,-1 on screen, so on
@@ -713,12 +720,15 @@ static void glide_frame(bool on, int dx, int dy)
     memset(s_gdx, 0, sizeof(s_gdx));
     memset(s_gdy, 0, sizeof(s_gdy));
     memset(s_gl_ok, 0, sizeof(s_gl_ok));
+    memset(s_hud_spr, 0, sizeof(s_hud_spr));
     memset(s_gm, 0, sizeof(s_gm));
     memset(s_gmy, 0, sizeof(s_gmy));
     memset(s_glag, 0, sizeof(s_glag));
     memset(s_lagshift, 0, sizeof(s_lagshift));
     s_gliding = 0;
     bool used[GL_MAX] = { false };
+    int stillcnt[64] = { 0 };        /* per visible sprite: frames at this screen spot */
+    bool anchv[64] = { false };      /* per visible sprite: anchored (status bar) */
     bool cam_moving = dx != 0 || s_gl_dx1 != 0;
     s_spr_step = on ? sprite_cam_step(s_gl_dx2, s_gl_dx1, dx) : 0;
     s_spr_lead = on ? clampi(s_spr_lead + s_spr_step - dx, -3, 3) : 0;
@@ -780,10 +790,42 @@ static void glide_frame(bool on, int dx, int dy)
             const GlLag *pl = has[i] ? &s_gl_prev_lag[from[i]] : NULL;
             lagp[i] = pl && pl->have ? pl->lag : s_tile_lag[o[1]][o[2] & 3] >= LAG_ON;
         }
+        /* Anchored: on a band other than the camera's (the status bar) and
+         * still on screen since last frame (a piece with no same-tile match
+         * counts as still when a sprite was at that exact spot: the icon
+         * changing item). Anchored pieces are the status bar's (s_hud_spr)
+         * and never join a moving piece: Ryu's head touching the item icon
+         * made the icon glide with him (split_harness, 4-2 log). */
+        bool anch[64];
+        for (int i = 0; i < nv; ++i) {
+            const uint8_t *o = oam + vis[i] * 4;
+            int prev = -1;
+            if (has[i] && s_gl_prev[from[i]].x == o[3] && s_gl_prev[from[i]].y == o[0]) prev = from[i];
+            else for (int j = 0; j < s_gl_prev_n && prev < 0; ++j)
+                if (s_gl_prev[j].age == 0 && s_gl_prev[j].x == o[3] && s_gl_prev[j].y == o[0]) prev = j;
+            stillcnt[i] = prev >= 0 ? (s_gl_prev[prev].still < 255 ? s_gl_prev[prev].still + 1 : 255) : 0;
+            int b = s_line_band[clampi(o[0] + 9, 0, NES_H - 1)];
+            /* new: nothing of its palette within 16 px last frame (the item
+             * icon popping in; a character changing pose has its own pieces
+             * there) */
+            bool fresh = !has[i] && prev < 0;
+            for (int j = 0; j < s_gl_prev_n && fresh; ++j)
+                if (s_gl_prev[j].age == 0 && !((s_gl_prev[j].attr ^ o[2]) & 3) &&
+                    abs(s_gl_prev[j].x - o[3]) <= 16 && abs(s_gl_prev[j].y - o[0]) <= 16) fresh = false;
+            /* Anchored: on the status bar's band and either new there, still
+             * and anchored last frame, or still for 8 frames (a character
+             * jumping up there never holds one spot that long while the camera
+             * moves - frame 2273: the ninja still for a frame, top 5 px off his
+             * body); right after a reset: still since then. */
+            anch[i] = b >= 0 && b != s_cam_band &&
+                      (fresh || (prev >= 0 && s_gl_prev[prev].anchor) || stillcnt[i] >= (s_gl_age < 8 ? s_gl_age : 8));
+            anchv[i] = anch[i];
+            s_hud_spr[vis[i]] = anch[i];
+        }
         for (int i = 0; i < nv; ++i) parent[i] = i;
         for (int i = 0; i < nv; ++i)
             for (int j = i + 1; j < nv; ++j)
-                if (solid[i] && solid[j] && lagp[i] == lagp[j] && item_tile(oam[vis[i] * 4 + 1]) == item_tile(oam[vis[j] * 4 + 1]) &&
+                if (solid[i] && solid[j] && lagp[i] == lagp[j] && anch[i] == anch[j] && item_tile(oam[vis[i] * 4 + 1]) == item_tile(oam[vis[j] * 4 + 1]) &&
                     touching(oam + vis[i] * 4, oam + vis[j] * 4, h))
                     parent[gl_find(parent, i)] = gl_find(parent, j);
         for (int r = 0; r < nv; ++r) {
@@ -937,7 +979,7 @@ static void glide_frame(bool on, int dx, int dy)
         uint8_t small = on && !s_solid[i], blink = 0;
         if (on && small && s_from[i] >= 0)
             blink = s_gl_prev[s_from[i]].age > 0 || s_gl_prev[s_from[i]].blinker;
-        nxt[n++] = (GlSprite){ o[0], o[3], o[1], o[2], 0, small, blink };
+        nxt[n++] = (GlSprite){ o[0], o[3], o[1], o[2], 0, small, blink, (uint8_t)stillcnt[i], (uint8_t)anchv[i] };
     }
     for (int j = 0; on && j < s_gl_prev_n && n < GL_MAX; ++j) {
         const GlSprite *p = &s_gl_prev[j];
@@ -966,6 +1008,7 @@ static void glide_frame(bool on, int dx, int dy)
     memcpy(s_gl_prev_my, nmy, sizeof(BandMotion) * (size_t)n);
     memcpy(s_gl_prev_lag, nl, sizeof(GlLag) * (size_t)n);
     s_gl_prev_n = n;
+    s_gl_age = on && s_gl_age < 1000 ? s_gl_age + 1 : on ? s_gl_age : 0;
     s_gl_dx2 = on ? s_gl_dx1 : 0;
     s_gl_dx1 = on ? dx : 0;
 }
@@ -977,6 +1020,7 @@ static void smooth_reset(void)
     memset(s_bm, 0, sizeof(s_bm));
     s_cam_band = -1;
     s_gl_prev_n = 0;
+    s_gl_age = 0;
     s_nshot = 0;
     memset(s_bmy, 0, sizeof(s_bmy));
     s_cam_dy = 0;
@@ -1027,7 +1071,7 @@ static void sprite_glide_offset(int slot, double phase, double *gx, double *gy)
          * than characters, swayed left and right on every scroll. */
         const uint8_t *o = s_snap_oam + slot * 4;
         int b = s_line_band[clampi(o[0] + 9, 0, NES_H - 1)];
-        if (b >= 0 && b != s_cam_band) { *gx = band_offset(b, phase); *gy = band_offset_y(b, phase); return; }
+        if (b >= 0 && b != s_cam_band && s_hud_spr[slot]) { *gx = band_offset(b, phase); *gy = band_offset_y(b, phase); return; }
     }
     if (!s_gl_ok[slot]) {
         /* Not matched yet (just appeared): moves with the scenery it is on,
@@ -1037,6 +1081,7 @@ static void sprite_glide_offset(int slot, double phase, double *gx, double *gy)
         const uint8_t *o = s_snap_oam + slot * 4;
         int ln = clampi(o[0] + 9, 0, NES_H - 1);
         int b = s_line_band[ln];
+        if (b >= 0 && b != s_cam_band && !s_hud_spr[slot]) b = s_cam_band;   /* up on the status bar but not anchored: a playfield character */
         *gx = band_offset(b, phase) + (s_tile_lag[o[1]][o[2] & 3] >= LAG_ON ? s_spr_lead : 0);
         *gy = band_offset_y(b, phase);
         return;

@@ -348,3 +348,30 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   gameover_flash_apply() in prepare puts the last normal background under
   this frame's sprites (s_bg/s_bgop/s_comp; GPU layers and draw_smooth use
   them). Simulated on the log: holds exactly 7798-7958, nothing else.
+
+## Dec 12, 2026: characters split at the top of the screen (4-2 green ninja)
+
+- birds_oam.log / birds_scroll.log (4-2, state load at 650). The Nov rule
+  "a sprite on a band other than the camera's is a status-bar sprite, fixed"
+  also caught the tops of characters up in lines 0-55: green ninja (pal 3,
+  tiles b0-b6), Ryu's head (pal 0, 34-3e), a blinking pal 2 object (e4-ee);
+  top held, body glided: split by up to 8 px.
+- Fix (glide_frame): per piece "anchored" = on the status bar's band AND
+  (new there with nothing of its palette within 16 px - the icon popping in;
+  or still and anchored last frame; or still 8 frames; right after a reset:
+  still since then). GlSprite gained still/anchor. Anchored pieces never join
+  moving pieces (Ryu's head touching the icon made the icon glide with him).
+  s_hud_spr[slot] = anchored; sprite_glide_offset fixes only those; an
+  unmatched non-anchored piece up there uses the camera's band.
+- tools/split_harness.c (from glide_harness.c): touching same-palette pairs
+  drawn with different offsets, and the icon's moves. Results:
+  4-2: splits at the status line 4,852 -> 276, icon moves 0 -> 0.
+  Acts 1-6 (measure/, 221 segments): 39,471 -> 4,811, icon moves 156 -> 156;
+  glide_harness items 598 / Ryu uneven 55 unchanged.
+- Open: which sprites are the 4-2 "birds"? Not the pal 1 tiles f1-f7 (still
+  in the world, flap every 5 frames: torches/flags?). Candidates: the pal 2
+  object e4-ee that blinks 3 on / 3-4 off (its halves get different vertical
+  glide each time it blinks back - ghosts last 2 frames), or pal 2 ba/d6.
+  Need a screenshot (Recomp Recorder mark).
+- Also reported: slowdown and a controller problem with the PS3 + PS4 pads
+  both connected - no game.log/pacing for that run.
