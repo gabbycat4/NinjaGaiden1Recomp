@@ -228,3 +228,24 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   engine's first frame) unless the environment already sets it.
   Side effect: the engine's 60 Hz TV pacing is off too; limit to 240 when
   the Plasma/CRT mode comes.
+
+## Dec 11, 2026 (night): CachyOS AppImage, hidden mouse
+
+- tools/release/make_appimage.sh is now MM2's CachyOS recipe: sdl2-compat +
+  SDL3 bundled (rpath $ORIGIN), Freetype off, AppRun sets LD_LIBRARY_PATH.
+  The AppImage Builder runs it (no argument: version local-<describe>);
+  bash tools/release/make_appimage.sh vX.Y.Z for a release. Needs a current
+  glibc (CachyOS/Arch/latest Fedora).
+- .github/workflows/release.yml: MM2's (manual only, cachyos/cachyos
+  container); the Ubuntu 22.04 and Windows jobs are gone (git history has them).
+- HideMouse ([Game], default 1): pointer hidden after 2 s still over the
+  window, back when moved; checked in present() (window thread, every
+  picture). With GPU layers, present() may be skipped: call mouse_idle()
+  from present_layers too.
+- Dec 12: HideMouse v1 (SDL_ShowCursor off) made the fence shake: emulation
+  thread run 10 -> 25 ms a frame while hidden (fence_mouse_on.log vs
+  fence_mouse_off.log: pictures 2,385 vs 4,947 in ~21 s). Polling ran in
+  both, so the hidden pointer is the trigger. fence_mouse_off.log also shows
+  2 s at 25 ms (seconds 2-3): the emulation thread can fall into a slow
+  state anyway; worth watching (SMT sibling / pinning?) with GPU layers.
+  v2: a blank transparent pointer (SDL_SetCursor) instead of hiding it.

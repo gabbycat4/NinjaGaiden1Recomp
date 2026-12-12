@@ -50,6 +50,10 @@
  *                 180 gave ~110 pictures a second, unevenly spaced. With it,
  *                 in-between pictures read only what prepare() copied.
  *
+ *   Mouse         [Game] HideMouse (default 1): the mouse pointer hides
+ *                 after 2 s without moving over the game window and shows
+ *                 again when moved (menus work as before). 0: never hidden.
+ *
  *   Screen shake  [Game] ScreenShake: 0 (default) holds the scenery still
  *                 when the game shakes it (the Act 1 boss: the playfield
  *                 jumps 4 px every other frame for ~1 s; sprites are not
@@ -89,6 +93,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef CYC_WITH_SDL
+#include <SDL.h>
+#endif
 
 enum {
     NES_W = 256,
@@ -1182,9 +1189,40 @@ static void prepare(void)
 
 static int s_plain;   /* --plain 1: the engine's own picture, as before step 1 */
 
+/* HideMouse: called on the window thread with every picture.
+ * The pointer is swapped for a blank (transparent) one, not turned off:
+ * SDL_ShowCursor(SDL_DISABLE) made the emulation thread's frames 10 -> 25 ms
+ * for as long as the pointer was hidden (fence_mouse_on.log, Dec 12, KDE
+ * Wayland fullscreen; most in-between pictures dropped, the fence shook).
+ * The polling itself is cheap (it ran in the good log too). */
+static int s_hide_mouse = 1;
+static void mouse_idle(void)
+{
+#ifdef CYC_WITH_SDL
+    static int last_x = -1, last_y = -1, hidden;
+    static Uint32 moved;
+    static SDL_Cursor *blank;
+    int x, y;
+    SDL_GetMouseState(&x, &y);           /* window-relative: reliable on Wayland */
+    Uint32 now = SDL_GetTicks();
+    if (x != last_x || y != last_y || !s_hide_mouse) {
+        last_x = x; last_y = y; moved = now;
+        if (hidden) { SDL_SetCursor(SDL_GetDefaultCursor()); hidden = 0; }
+    } else if (!hidden && now - moved > 2000) {
+        if (!blank) {
+            static const Uint8 data[1] = { 0 }, mask[1] = { 0 };   /* 8 x 1, all transparent */
+            blank = SDL_CreateCursor(data, mask, 8, 1, 0, 0);
+        }
+        if (blank) { SDL_SetCursor(blank); hidden = 1; }
+        else s_hide_mouse = 0;           /* no blank pointer: leave it shown */
+    }
+#endif
+}
+
 static const uint32_t *present(void *ctx, int *width, int *height)
 {
     (void)ctx;
+    mouse_idle();
     if (s_plain) return NULL;
     if (s_prepared != s_frame) prepare();
     if (s_prepared != s_frame) return NULL;
@@ -1315,6 +1353,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "ScreenShake"))    s_shake = s_shake_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "CameraEasing"))   s_ease = s_ease_saved = clampi(v, 0, 2);
+    else if (!strcmp(key, "HideMouse"))      s_hide_mouse = clampi(v, 0, 1);
     s_crop = s_crop_saved;
 }
 
@@ -1334,6 +1373,7 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "EmuThread = %d\n", s_thread_saved);
     fprintf(f, "ScreenShake = %d\n", s_shake_saved);
     fprintf(f, "CameraEasing = %d\n", s_ease_saved);
+    fprintf(f, "HideMouse = %d\n", s_hide_mouse);
 }
 
 static void power_on(void *ctx)
