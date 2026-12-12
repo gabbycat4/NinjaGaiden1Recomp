@@ -297,28 +297,30 @@ static int    s_band_dx[MAX_PF_BANDS];
  * game's own position, and at most 8 px behind (the edge crop). Measured on
  * the recorded play: the speed's frame-to-frame change drops from ~0.75 to
  * ~0.13 px, at most ~3 px behind. */
-enum { EASE_N = 4, EASE_MAX = 8 };
+enum { EASE_N = 4, EASE_MAX = 10 };
 /* hist: the last EASE_MAX steps, newest last. */
 typedef struct { double x, d0, v; double hist[EASE_MAX]; bool valid; double run; } BandMotion;
 /* CameraEasing (menu "Camera easing"): 0 Quick - the average of the last 4
  * steps, pulled toward one step behind (starts at full speed at once, like
- * the game); 1 Gentle (default) / 2 Softest - the picture follows the
- * moving average of the game's last 6 / 8 positions: a start ramps up over
+ * the game); 1 Gentle / 2 Softest (default) / 3 Softest+ - the picture follows
+ * the moving average of the game's last 6 / 8 / 10 positions: a start ramps up over
  * 6 / 8 frames (0.33, 0.5, 0.83, 1.0, 1.33, 1.5 px a frame) and a stop ramps
  * down the same way, a run is exactly 1.50 px a frame (the 1,2,1,2 rhythm
  * averages out), never past the game and at most 4 / 5.5 px behind (under the
- * edge crop). Ninja Gaiden's camera goes from rest to full speed in one
+ * edge crop; Softest+ 6.75 px - 12 frames would be 8.25, past the 8 px crop;
+ * windows stay even so the 1,2,1,2 rhythm averages to 1.5). Default Softest since Dec 12 (user: it ends the start/stop
+ * flash on an LED; Gentle still showed it). Ninja Gaiden's camera goes from rest to full speed in one
  * frame; at 240 pictures a second the fine fences showed that as a flash.
  * Characters use the same easing, so Ryu running with the camera stays where
  * the game puts him on screen. */
-static int s_ease = 1, s_ease_saved = 1;
+static int s_ease = 2, s_ease_saved = 2;
 /* Only the scenery (the scroll bands) eases gently; characters keep the
  * quick easing, so Ryu and the enemies are drawn where they are (with
  * the gentle easing on characters too, a fast enemy was drawn up to 13 px
  * - 2.5 frames - behind its real spot). Still objects sit on the eased
  * scenery either way. bands_frame() sets s_ease_on while it eases bands. */
 static int s_ease_on;
-static int ease_window(void) { return s_ease_on == 2 ? 8 : s_ease_on == 1 ? 6 : EASE_N; }
+static int ease_window(void) { return s_ease_on == 3 ? 10 : s_ease_on == 2 ? 8 : s_ease_on == 1 ? 6 : EASE_N; }
 static BandMotion s_bm[MAX_PF_BANDS], s_bm_prev[MAX_PF_BANDS];
 /* Up and down, the same way (Contra's Waterfall: the camera climbs after
  * the player with the game's own slowing steps 3,3,2,2,2,1,1,0,1,0 px and
@@ -1163,8 +1165,10 @@ static int s_midchr_hold;   /* frames left showing the NES's own picture (mid-fr
 
 static int sprite_check(int *lines);
 
+static long s_prep_count;   /* prepare() calls: a state load re-prepares the same frame */
 static void prepare(void)
 {
+    ++s_prep_count;
     s_prepared = s_frame;
     s_have_comp = false;
     if (!grab_native()) return;
@@ -1245,6 +1249,337 @@ static const uint32_t *present(void *ctx, int *width, int *height)
     *width = ow;
     *height = oh;
     return s_big;
+}
+
+/* ---- GPU layers (engine present_layers; ported from Mega Man 2, Dec 12) ----
+ * draw_smooth drew every in-between picture on the CPU at 4x and the window
+ * uploaded it whole, 4 times a frame. Now the CPU builds a few native-size
+ * layers once a frame (ly_build) and the graphics card places them for every
+ * picture at whole picture-pixel positions (ly_layers), back to front:
+ *   BG   the background: one layer per run of screen lines on the same scroll
+ *        band, moved by that band's offset (+ shake), clipped to its rows. A
+ *        row whose line draw_smooth clamps to its band (vertical glide) is
+ *        its own layer showing the band's edge line, as draw_smooth does.
+ *   SB*  sprites behind the background, one layer per glide group
+ *   BGO  the background's opaque pixels again (only when there are SB layers)
+ *   SF*  sprites in front, one layer per glide group
+ * A glide group: sprites whose offsets agree at phases 0, 1/4 .. 1 (the
+ * status-bar icon: its band's offset). Overlaps follow draw_smooth (the
+ * nearer sprite in s_slots order wins): a farther sprite's pixel is left out
+ * of its layer when that layer is drawn above the nearer one's, and kept
+ * when below. Not smoothing (60 pictures, cinema, mid-frame CHR hold): the
+ * frame's picture as one native layer uploaded once a frame. Steady shots
+ * blinking this frame: the CPU picture (return 0).
+ * Differences from draw_smooth: none expected with crop >= 6 px left/right
+ * (draw_smooth repeats the edge column where a layer leaves black; the
+ * scenery trails at most 5.5 px).
+ * Env CYC_GPU_LAYERS=0 (engine) turns it off; LinearFilter on: the engine
+ * uses present() instead.
+ * NG1_LAYER_CHECK=1: every 60th frame (every 4th while a band glides up or
+ * down) the CPU composes the layers and compares them with draw_smooth's
+ * picture at the same phase (stderr; the first 12 with differences as
+ * ng1layer-N-cpu.ppm / -gpu.ppm in the working folder). */
+enum { LY_PH = 5, LY_MAXG = 40, LY_RUNS = 24, LY_SPR_W = NES_W + 16, LY_SPR_H = NES_H + 32,
+       LY_OWN_M = 32, LY_OWN_W = NES_W + 2 * LY_OWN_M, LY_OWN_H = NES_H + 2 * LY_OWN_M + 32,
+       LY_SLOT_PIC = 0, LY_SLOT_BG = 1, LY_SLOT_BGO = 2, LY_SLOT_SPR = 3 };
+typedef struct { double gx[LY_PH], gy[LY_PH]; bool behind; int rep, x0, y0, x1, y1; } LyGroup;
+typedef struct { int b, y0, y1; } LyRun;
+static uint32_t s_ly_bg[NES_W * NES_H], s_ly_bgo[NES_W * NES_H], s_ly_pic[NES_W * NES_H];
+static uint32_t s_ly_spr[LY_MAXG][LY_SPR_W * LY_SPR_H];
+static uint8_t  s_ly_own[LY_OWN_W * LY_OWN_H];
+static LyGroup  s_ly_g[LY_MAXG];
+static int      s_ly_ng, s_ly_nbehind, s_ly_order[LY_MAXG], s_ly_ig[64];
+static LyRun    s_ly_run[LY_RUNS];
+static int      s_ly_nrun;
+static bool     s_ly_ok, s_ly_smooth;
+static long     s_ly_built = -1;
+static uint64_t s_ly_ver;
+
+/* Once a frame (the first picture after prepare). */
+static void ly_build(void)
+{
+    s_ly_ok = false;
+    ++s_ly_ver;
+    s_ly_smooth = s_have_comp && ((s_present_rate > 60 && s_nband > 0) || shake_active());
+    if (!s_ly_smooth) {
+        const uint32_t *src = s_have_comp ? s_comp : s_native;
+        for (int i = 0; i < NES_W * NES_H; ++i) s_ly_pic[i] = src[i] | 0xFF000000u;
+        s_ly_ok = true;
+        return;
+    }
+    if (s_shots && s_glide && s_present_rate > 60 && s_nshot > 0) return;   /* CPU picture this frame */
+    Crop c = s_crop;
+    s_ly_nrun = 0;
+    for (int y = c.top; y <= NES_H - 1 - c.bottom; ++y) {
+        int b = s_line_band[y];
+        if (s_ly_nrun && s_ly_run[s_ly_nrun - 1].b == b) { s_ly_run[s_ly_nrun - 1].y1 = y; continue; }
+        if (s_ly_nrun == LY_RUNS) return;
+        s_ly_run[s_ly_nrun++] = (LyRun){ b, y, y };
+    }
+    /* glide groups, in order of their nearest sprite */
+    static const double ph[LY_PH] = { 0, 0.25, 0.5, 0.75, 1 };
+    s_ly_ng = 0;
+    for (int i = 0; i < s_nslots; ++i) {
+        s_ly_ig[i] = -1;
+        int slot = s_slots[i];
+        const uint8_t *o = s_snap_oam + slot * 4;
+        int ytop = o[0] + 1, ln = clampi(ytop, 0, NES_H - 1);
+        if (!(s_snap_mask[ln] & 0x10)) continue;
+        LyGroup t;
+        memset(&t, 0, sizeof t);
+        t.behind = (o[2] & 0x20) != 0;
+        for (int p = 0; p < LY_PH; ++p) sprite_glide_offset(slot, ph[p], &t.gx[p], &t.gy[p]);
+        int g;
+        for (g = 0; g < s_ly_ng; ++g) {
+            const LyGroup *G = &s_ly_g[g];
+            if (G->behind != t.behind) continue;
+            int p;
+            for (p = 0; p < LY_PH; ++p)
+                if (fabs(G->gx[p] - t.gx[p]) > 1e-6 || fabs(G->gy[p] - t.gy[p]) > 1e-6) break;
+            if (p == LY_PH) break;
+        }
+        if (g == s_ly_ng) {
+            if (s_ly_ng == LY_MAXG) return;
+            t.rep = slot; t.x0 = t.y0 = 1 << 20; t.x1 = t.y1 = -1;
+            s_ly_g[s_ly_ng++] = t;
+        }
+        LyGroup *G = &s_ly_g[g];
+        int rows = s_snap_tall[ln] ? 16 : 8;
+        if (o[3] < G->x0) G->x0 = o[3];
+        if (o[3] + 8 > G->x1) G->x1 = o[3] + 8;
+        if (ytop < G->y0) G->y0 = ytop;
+        if (ytop + rows > G->y1) G->y1 = ytop + rows;
+        s_ly_ig[i] = g;
+    }
+    int rank[LY_MAXG], n = 0;
+    s_ly_nbehind = 0;
+    for (int pass = 0; pass < 2; ++pass)            /* behind, then in front; nearest last */
+        for (int g = s_ly_ng - 1; g >= 0; --g)
+            if (s_ly_g[g].behind == (pass == 0)) { rank[g] = n; s_ly_order[n++] = g; s_ly_nbehind += pass == 0; }
+    for (int g = 0; g < s_ly_ng; ++g) {
+        const LyGroup *G = &s_ly_g[g];
+        for (int y = G->y0; y < G->y1; ++y) memset(s_ly_spr[g] + y * LY_SPR_W + G->x0, 0, (size_t)(G->x1 - G->x0) * 4);
+    }
+    memset(s_ly_own, 0, sizeof s_ly_own);
+    for (int i = 0; i < s_nslots; ++i) {
+        int g = s_ly_ig[i];
+        if (g < 0) continue;
+        const uint8_t *o = s_snap_oam + s_slots[i] * 4;
+        int ytop = o[0] + 1, ln = clampi(ytop, 0, NES_H - 1);
+        bool tall = s_snap_tall[ln];
+        uint16_t table = s_snap_table[ln];
+        int rows = tall ? 16 : 8;
+        unsigned attr = o[2];
+        int dx = (int)lround(s_ly_g[g].gx[0]), dy = (int)lround(s_ly_g[g].gy[0]);   /* where it is at phase 0 */
+        uint32_t *buf = s_ly_spr[g];
+        for (int r = 0; r < rows; ++r) {
+            int row = (attr & 0x80) ? rows - 1 - r : r;
+            uint16_t pattern = sprite_pattern(o, tall, table, row);
+            uint8_t lo = s_snap_chr[(pattern + (row & 7)) & 0x1FFF];
+            uint8_t hi = s_snap_chr[(pattern + (row & 7) + 8) & 0x1FFF];
+            if (!(lo | hi)) continue;
+            for (int cc = 0; cc < 8; ++cc) {
+                int bit = (attr & 0x40) ? cc : 7 - cc;
+                int v = ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1);
+                if (!v) continue;
+                int nx = o[3] + cc, ny = ytop + r;
+                uint32_t *px = buf + ny * LY_SPR_W + nx;
+                if (*px) continue;                               /* a nearer sprite of the same group */
+                int sx = nx + dx + LY_OWN_M, sy = ny + dy + LY_OWN_M;
+                uint8_t *own = sx >= 0 && sx < LY_OWN_W && sy >= 0 && sy < LY_OWN_H ? &s_ly_own[sy * LY_OWN_W + sx] : NULL;
+                if (own && *own) {
+                    int og = s_ly_ig[*own - 1];
+                    if (og == g || rank[g] > rank[og]) continue; /* drawn above the nearer one: left out */
+                } else if (own) *own = (uint8_t)(i + 1);
+                *px = s_snap_col[(attr & 3) * 4 + v] | 0xFF000000u;
+            }
+        }
+    }
+    for (int i = 0; i < NES_W * NES_H; ++i) {
+        uint32_t v = s_bg[i] | 0xFF000000u;
+        s_ly_bg[i] = v;
+        if (s_ly_nbehind) s_ly_bgo[i] = s_bgop[i] ? v : 0;
+    }
+    s_ly_ok = true;
+}
+
+/* One layer clipped to picture rows cy0..cy1-1; -1 once max is exceeded. */
+static int ly_put(CycLayer *L, int n, int max, const uint32_t *px, int w, int h, int stride, unsigned slot,
+                  uint64_t ver, double x, double y, int k, int cy0, int cy1, int ow, int oh)
+{
+    if (n < 0) return n;
+    if (cy0 < 0) cy0 = 0;
+    if (cy1 > oh) cy1 = oh;
+    if (cy1 <= cy0 || w <= 0 || h <= 0) return n;
+    if (n >= max) return -1;
+    L[n] = (CycLayer){ .pixels = px, .width = w, .height = h, .stride = stride, .slot = slot, .version = ver,
+                       .x = (float)x, .y = (float)y, .scale = (float)k,
+                       .clip_x = 0, .clip_y = cy0, .clip_w = ow, .clip_h = cy1 - cy0 };
+    return n + 1;
+}
+
+static int ly_background(CycLayer *L, int n, int max, bool opaque, int k, Crop c, int ow, int oh)
+{
+    const uint32_t *px = opaque ? s_ly_bgo : s_ly_bg;
+    unsigned sl = opaque ? LY_SLOT_BGO : LY_SLOT_BG;
+    for (int r = 0; r < s_ly_nrun; ++r) {
+        const LyRun *R = &s_ly_run[r];
+        int b = R->b;
+        double off = (s_present_rate > 60 ? band_offset(b, s_phase) : 0) + shake_off(b);
+        double offy = s_present_rate > 60 && b >= 0 ? band_offset_y(b, s_phase) : 0;
+        /* whole picture pixels, rounded as draw_smooth rounds them (lround):
+         * the graphics card would round half-way positions the other way */
+        int ko = (int)lround(off * k), koy = (int)lround(offy * k);
+        double X = -c.left * k + (double)ko, Y0 = -c.top * k + (double)koy;
+        int ya = (R->y0 - c.top) * k, yb = (R->y1 + 1 - c.top) * k;
+        if (!koy) { n = ly_put(L, n, max, px, NES_W, NES_H, NES_W, sl, s_ly_ver, X, Y0, k, ya, yb, ow, oh); continue; }
+        /* Gliding up/down: a row whose line is outside the band shows the
+         * band's edge line (draw_smooth clamps). Row by row with draw_smooth's
+         * own rule; each run of rows with the same shift d (0: the main
+         * layer) is one layer, so every row comes from exactly one layer. */
+        int bs = b >= 0 ? s_band[b].start : 0, be = b >= 0 ? (b + 1 < s_nband ? s_band[b + 1].start : NES_H) - 1 : NES_H - 1;
+        int seg_y0 = ya;
+        long seg_d = 0;
+        for (int y = ya; y <= yb; ++y) {
+            long d = 0;
+            if (y < yb) {
+                int yraw = floordiv(c.top * k + y - koy, k), yn = yraw;
+                if (b >= 0) yn = clampi(yn, bs, be);
+                yn = clampi(yn, 0, NES_H - 1);
+                d = yn - yraw;
+            }
+            if (y == yb || d != seg_d) {
+                if (y > seg_y0)
+                    n = ly_put(L, n, max, px, NES_W, NES_H, NES_W, sl, s_ly_ver, X, Y0 - (double)seg_d * k, k, seg_y0, y, ow, oh);
+                seg_y0 = y;
+                seg_d = d;
+            }
+        }
+    }
+    return n;
+}
+
+static int ly_sprites(CycLayer *L, int n, int max, int j, int k, Crop c, int ow, int oh)
+{
+    int g = s_ly_order[j];
+    const LyGroup *G = &s_ly_g[g];
+    double gx = 0, gy = 0;
+    sprite_glide_offset(G->rep, s_phase, &gx, &gy);
+    return ly_put(L, n, max, s_ly_spr[g] + G->y0 * LY_SPR_W + G->x0, G->x1 - G->x0, G->y1 - G->y0, LY_SPR_W,
+                  (unsigned)(LY_SLOT_SPR + g), s_ly_ver, (double)((G->x0 - c.left) * k + lround(gx * k)),
+                  (double)((G->y0 - c.top) * k + lround(gy * k)), k, 0, oh, ow, oh);
+}
+
+/* This picture's layers (at s_phase), back to front; 0: use present(). */
+static int ly_layers(CycLayer *L, int max, int *pw, int *ph)
+{
+    int k = s_scale;
+    Crop c = s_crop;
+    int ow = (NES_W - c.left - c.right) * k, oh = (NES_H - c.top - c.bottom) * k;
+    if (ow <= 0 || oh <= 0) return 0;
+    *pw = ow;
+    *ph = oh;
+    if (!s_ly_smooth)
+        return ly_put(L, 0, max, s_ly_pic + c.top * NES_W + c.left, NES_W - c.left - c.right, NES_H - c.top - c.bottom,
+                      NES_W, LY_SLOT_PIC, s_ly_ver, 0, 0, k, 0, oh, ow, oh);
+    int n = ly_background(L, 0, max, false, k, c, ow, oh);
+    if (s_ly_nbehind) {
+        for (int j = 0; j < s_ly_nbehind; ++j) n = ly_sprites(L, n, max, j, k, c, ow, oh);
+        n = ly_background(L, n, max, true, k, c, ow, oh);
+    }
+    for (int j = s_ly_nbehind; j < s_ly_ng; ++j) n = ly_sprites(L, n, max, j, k, c, ow, oh);
+    return n < 0 ? 0 : n;
+}
+
+/* ---- the layers' self-check (NG1_LAYER_CHECK=1) ---- */
+static uint32_t s_ck_gpu[NES_W * SCALE_MAX * NES_H * SCALE_MAX];
+static int s_ck_on = -1, s_ck_dumps;
+
+static void ppm_write(const char *name, const uint32_t *px, int w, int h)
+{
+    FILE *f = fopen(name, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (size_t i = 0; i < (size_t)w * (size_t)h; ++i) { uint8_t b[3] = { px[i] >> 16, px[i] >> 8, px[i] }; fwrite(b, 1, 3, f); }
+    fclose(f);
+}
+
+/* The layers as the graphics card draws them (nearest: a picture pixel shows
+ * the layer pixel under its centre). */
+static void ly_compose_cpu(const CycLayer *L, int n, uint32_t *out, int ow, int oh)
+{
+    for (size_t i = 0; i < (size_t)ow * (size_t)oh; ++i) out[i] = 0xFF000000u;
+    for (int i = 0; i < n; ++i) {
+        const CycLayer *l = &L[i];
+        int x0 = 0, y0 = 0, x1 = ow, y1 = oh;
+        if (l->clip_w > 0 && l->clip_h > 0) { x0 = l->clip_x; y0 = l->clip_y; x1 = x0 + l->clip_w; y1 = y0 + l->clip_h; }
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > ow) x1 = ow;
+        if (y1 > oh) y1 = oh;
+        double s = l->scale > 0 ? l->scale : 1;
+        for (int y = y0; y < y1; ++y) {
+            int ty = (int)floor((y + 0.5 - l->y) / s);
+            if (ty < 0 || ty >= l->height) continue;
+            const uint32_t *row = l->pixels + (size_t)ty * (size_t)l->stride;
+            for (int x = x0; x < x1; ++x) {
+                int tx = (int)floor((x + 0.5 - l->x) / s);
+                if (tx < 0 || tx >= l->width) continue;
+                uint32_t v = row[tx];
+                if (v >> 24) out[(size_t)y * (size_t)ow + (size_t)x] = v;
+            }
+        }
+    }
+}
+
+static void ly_check(const CycLayer *L, int n, int ow, int oh)
+{
+    draw_smooth(s_big, ow, oh, s_scale, s_crop);
+    ly_compose_cpu(L, n, s_ck_gpu, ow, oh);
+    long bad = 0, first = -1;
+    for (size_t i = 0; i < (size_t)ow * (size_t)oh; ++i)
+        if ((s_big[i] & 0xFFFFFFu) != (s_ck_gpu[i] & 0xFFFFFFu)) { if (first < 0) first = (long)i; ++bad; }
+    fprintf(stderr, "[ng1 layers] check frame %ld phase %.2f: %ld of %ld pixels differ (layers %d, groups %d, behind %d, runs %d)",
+            s_frame, s_phase, bad, (long)ow * oh, n, s_ly_ng, s_ly_nbehind, s_ly_nrun);
+    if (bad) fprintf(stderr, " first at (%ld,%ld)", first % ow, first / ow);
+    fputc('\n', stderr);
+    if (bad && s_ck_dumps < 12) {
+        char name[64];
+        snprintf(name, sizeof name, "ng1layer-%d-cpu.ppm", s_ck_dumps); ppm_write(name, s_big, ow, oh);
+        snprintf(name, sizeof name, "ng1layer-%d-gpu.ppm", s_ck_dumps); ppm_write(name, s_ck_gpu, ow, oh);
+        ++s_ck_dumps;
+    }
+}
+
+static long s_ly_prep_seen = -1;
+static int present_layers(void *ctx, CycLayer *layers, int max, int *width, int *height)
+{
+    (void)ctx;
+    mouse_idle();
+    if (s_plain) return 0;
+    if (s_prepared != s_frame) prepare();
+    if (s_prepared != s_frame) return 0;
+    if (s_ly_built != s_prep_count || s_ly_prep_seen != s_frame) {
+        ly_build();
+        s_ly_built = s_prep_count;
+        s_ly_prep_seen = s_frame;
+    }
+    int n = s_ly_ok ? ly_layers(layers, max, width, height) : 0;
+    if (n > 0 && s_ly_smooth) {
+        bool vglide = false;
+        for (int r = 0; r < s_ly_nrun && !vglide; ++r)
+            vglide = s_ly_run[r].b >= 0 && lround(band_offset_y(s_ly_run[r].b, s_phase) * s_scale) != 0;
+        /* One picture of the frame, a different one each time (phase 0, 1/4,
+         * 1/2, 3/4 in turn): the check takes ~10-15 ms, so the pictures after
+         * the checked one are dropped - checking phase 0 only never compared
+         * an in-between picture (Dec 12). */
+        long seq = s_frame % 60 == 0 ? s_frame / 60 : (vglide && s_frame % 4 == 0) ? s_frame / 4 : -1;
+        if (seq >= 0 && fabs(s_phase - 0.25 * (double)(seq % 4)) < 0.05) {
+            if (s_ck_on < 0) { const char *e = getenv("NG1_LAYER_CHECK"); s_ck_on = e && e[0] == '1'; }
+            if (s_ck_on) ly_check(layers, n, *width, *height);
+        }
+    }
+    return n;
 }
 
 /* The redrawn picture in the game's own order must equal the NES's picture
@@ -1352,7 +1687,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "SteadyShots"))    s_shots = s_shots_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "ScreenShake"))    s_shake = s_shake_saved = clampi(v, 0, 1);
-    else if (!strcmp(key, "CameraEasing"))   s_ease = s_ease_saved = clampi(v, 0, 2);
+    else if (!strcmp(key, "CameraEasing"))   s_ease = s_ease_saved = clampi(v, 0, 3);
     else if (!strcmp(key, "HideMouse"))      s_hide_mouse = clampi(v, 0, 1);
     s_crop = s_crop_saved;
 }
@@ -1434,7 +1769,7 @@ static const CycHostOption s_options[] = {
     { "--emu-thread",      true, "0|1: next frame on a second core during in-between pictures" },
     { "--char-glide",      true, "0|1: characters glide between frames (with --present-rate)" },
     { "--steady-shots",    true, "0|1: shots the game blinks are drawn every frame (with --char-glide)" },
-    { "--camera-easing",   true, "0|1|2: Quick / Gentle / Softest starts and stops of the scenery" },
+    { "--camera-easing",   true, "0|1|2|3: Quick / Gentle / Softest / Softest+ starts and stops of the scenery" },
     { "--plain",           true, "0|1: 1 shows the engine's own picture (no crop, no redraw), for comparing" },
 };
 
@@ -1462,7 +1797,7 @@ static bool option(void *ctx, const char *name, const char *value)
     if (!strcmp(name, "--emu-thread"))      return parse_int(value, 0, 1, &s_thread);
     if (!strcmp(name, "--char-glide"))      return parse_int(value, 0, 1, &s_glide);
     if (!strcmp(name, "--steady-shots"))    return parse_int(value, 0, 1, &s_shots);
-    if (!strcmp(name, "--camera-easing"))   return parse_int(value, 0, 2, &s_ease);
+    if (!strcmp(name, "--camera-easing"))   return parse_int(value, 0, 3, &s_ease);
     if (!strcmp(name, "--plain"))           return parse_int(value, 0, 1, &s_plain);
     if (!strcmp(name, "--present-scale"))   return parse_int(value, 1, SCALE_MAX, &s_scale);
     FILE **fp = !strcmp(name, "--scroll-log") ? &s_scroll_log
@@ -1487,7 +1822,7 @@ static bool option(void *ctx, const char *name, const char *value)
 static const char *const RATE_CHOICES[] = { "60 (off)", "120", "180", "240" };
 static const int RATE_VALUES[] = { 0, 120, 180, 240 };
 static const char *const ORDER_CHOICES[] = { "Game's order", "Lower on screen in front" };
-static const char *const EASE_CHOICES[] = { "Quick", "Gentle", "Softest" };
+static const char *const EASE_CHOICES[] = { "Quick", "Gentle", "Softest", "Softest+" };
 static const char *const CROP_CHOICES[] = { "Off", "Standard", "More", "Custom (config.ini)" };
 static const Crop CROP_PRESETS[] = { { 0, 0, 0, 0 }, { 8, 8, 8, 8 }, { 12, 12, 12, 12 } };
 
@@ -1498,8 +1833,8 @@ static const RecompRuntimeUiItem s_menu[] = {
       RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, RATE_CHOICES, 4, RATE_VALUES },
     { "ng1.ease", "Smooth motion", "Camera easing",
       "How the scenery and the characters start and stop. Quick: at full speed at once, like the game. "
-      "Gentle: speeds up and slows down over 6 frames (1/10 s), mellow on the fine fences. Softest: over 8 frames.",
-      RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, EASE_CHOICES, 3, NULL },
+      "Gentle: speeds up and slows down over 6 frames (1/10 s), mellow on the fine fences. Softest: over 8 frames. Softest+: over 10 frames (1/6 s).",
+      RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, EASE_CHOICES, 4, NULL },
     { "ng1.glide", "Smooth motion", "Character glide",
       "With 120/180/240 pictures per second, Ryu and the enemies glide between the game's positions "
       "instead of hopping. Off: they stay where the game put them on screen.",
@@ -1569,7 +1904,7 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
         s_prepared = -1;
     }
     else if (key_is(it, "ng1.glide")) s_glide = s_glide_saved = v != 0;
-    else if (key_is(it, "ng1.ease")) s_ease = s_ease_saved = clampi(v, 0, 2);
+    else if (key_is(it, "ng1.ease")) s_ease = s_ease_saved = clampi(v, 0, 3);
     else if (key_is(it, "ng1.shots")) s_shots = s_shots_saved = v != 0;
     else if (key_is(it, "ng1.thread")) s_thread = s_thread_saved = v != 0;
     else if (key_is(it, "ng1.shake")) { s_shake = s_shake_saved = v != 0; s_prepared = -1; }
@@ -1606,6 +1941,7 @@ static const RecompRuntimeUiCallbacks s_menu_callbacks = {
 static CycHostExtras s_extras = {
     .present         = present,
     .present_phase   = present_phase,
+    .present_layers  = present_layers,
     .load_setting    = load_setting,
     .save_settings   = save_settings,
     .power_on        = power_on,

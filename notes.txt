@@ -249,3 +249,58 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   2 s at 25 ms (seconds 2-3): the emulation thread can fall into a slow
   state anyway; worth watching (SMT sibling / pinning?) with GPU layers.
   v2: a blank transparent pointer (SDL_SetCursor) instead of hiding it.
+
+## Dec 12, 2026: first CachyOS AppImage test - "game isn't running, controller barely works"
+
+- Cause: the engine (cyc_settings.c, APPIMAGE) keeps config.ini BESIDE the
+  .AppImage file (MM2 lessons 2 said so too), not in ~/.local/share. Run from
+  PlasmaTVtest/to-plasma it made a fresh config there: engine defaults
+  Fullscreen = 1, VSync = 1, then the user set 240. The working build-play
+  config is Fullscreen = 2, VSync = 0. VSync on (+ fullscreen 1, possibly a
+  60 Hz mode) with 240 pictures: the game crawls and input feels dead.
+- Also: config.ini beside an AppImage is shared by every AppImage in that
+  folder (the send folder holds FFMQ, Lunar, Vay too): one folder per game.
+- To do with the Plasma/CRT step: a Screen preset (MM2's "high-refresh
+  monitor / 60 Hz TV", cyc_host_display_set) so 240 never runs with VSync on.
+
+## Dec 12, 2026: Camera easing default Softest; GPU layers (from Mega Man 2)
+
+- CameraEasing default 2 (Softest): the user's start/stop flash on the
+  fences (LED sample-and-hold) is gone with it; Gentle still showed it.
+  AppImage timing log (fence_appimage.log) was clean (58 skipped pictures of
+  13,665, all at startup): the flash was not a timing problem.
+- GPU layers: src/ng1_extras.c "GPU layers" section, ported from
+  mm2_extras.c (MM2_lessons_Dec3.txt section 3). Built once per prepare
+  (s_prep_count), BG runs per band + clamped edge rows (one layer per run of
+  rows with the same shift: every row from exactly one layer), sprites
+  behind / BG opaque / sprites in front, one layer per glide group with
+  MM2's overlap ownership. No history frames or crossfade (NG1's
+  draw_smooth has neither). Steady shots blinking: CPU picture that frame.
+  Non-smooth frames: one native layer. mouse_idle() also called here.
+  Known: crop < 6 px left/right would show black where draw_smooth repeats
+  the edge column.
+- Check: NG1_LAYER_CHECK=1 (stderr "[ng1 layers] check ...", ppm dumps);
+  CYC_GPU_LAYERS=0 = old CPU pictures for comparing. On quit the engine
+  prints "[gpu layers] N pictures drawn from layers".
+- First test (gpu_pace.log, gpu_check.log, ~150 s, Act 1 + boss + death):
+  32,311 pictures from layers. Self-check: 131 of 137 exact; 6 with 25-360
+  px of 860,160: one-NES-pixel slivers at the edges where two characters
+  overlap (ownership decided at native resolution; MM2 has the same).
+  Ignore unless seen in play (ng1layer-diffs.png).
+- The user felt stutter: it was the self-check (draw+hold 10-16 ms on every
+  60th frame: a skipped picture each second). Without the check frames:
+  0.57 skipped pictures/s, gap stdev 0.49 ms - the evenest run so far (CPU
+  pictures: 0.63-1.54/s, 0.76-0.83 ms). Play WITHOUT NG1_LAYER_CHECK.
+  gaps script must skip paused stretches (frame number repeats in the
+  pacing log while the menu is open).
+- Dec 12, late: the clean Recomp Recorder run (RecompRuns/NG1-2026-12-12_0134:
+  7 skipped pictures in 118 s, gap stdev 0.24 ms, governor schedutil) still
+  showed "a bit" of the start flash: a display effect, not timing.
+  Added Camera easing 3 "Softest+": 10-frame average (EASE_MAX 10), trails
+  6.75 px at running speed (under the 8 px crop; 12 frames = 8.25 px would
+  show at the edge). Default stays Softest until the user compares.
+  Also: the layer self-check now rotates the checked picture (phase 0, 1/4,
+  1/2, 3/4) - phase 0 only had never compared an in-between picture.
+- Slow state hunt: 8 unattended 30 s launches (pin_on_*/pin_off_*.log):
+  no slow state pinned; one burst unpinned. Pinning is not the cause. Next
+  suspect: schedutil clock speed; test with the performance governor.
