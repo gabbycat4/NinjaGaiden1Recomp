@@ -425,3 +425,4 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   Hawk (pal 2): > 4 px from the game's spot 461 -> 2, mean 2.06 -> 1.12 px.
   Green ninja (pal 3): 481 -> 366. Regression (measure/) unchanged: items
   598, Ryu 55, icon 156, status-line splits ~4,600.
+- Dec 12: MergeCopies removed again at the user's request (no visible difference). tools/dup_harness.c kept (it showed the copies are the game's).

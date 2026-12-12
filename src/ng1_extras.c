@@ -204,31 +204,12 @@ static bool in_front(const uint8_t *a, const uint8_t *b)
     return a[2] < b[2];
 }
 
-/* Merge stacked copies (config MergeCopies, menu Picture, default on;
- * Dec 12): the 4-2 hawks fly in pairs on nearly the same path, the same
- * tiles 0-2 px apart (birds2_oam.log: 426 frames on the same spot, 636 1 px
- * apart). A CRT blurs that into one slightly thick hawk; the sharp 4x picture
- * showed a double outline with the background through both wings' gaps.
- * With it on, a sprite whose tile and attributes equal an earlier one's
- * within 2 px is not drawn (both still exist in the game). Only for the
- * picture you see: sprite_check compares the game's own order without it. */
-static int  s_merge_saved = 1, s_merge = 1;
-static bool s_merge_now;                    /* set around prepare's compose only */
-
 static void sprite_order(int order)
 {
     const uint8_t *oam = cyc_render_oam();
     s_nslots = 0;
-    for (int slot = 0; slot < 64; ++slot) {
-        const uint8_t *o = oam + slot * 4;
-        if (o[0] >= 0xEF) continue;
-        bool copy = false;
-        for (int k = 0; s_merge_now && k < s_nslots && !copy; ++k) {
-            const uint8_t *q = oam + s_slots[k] * 4;
-            copy = q[1] == o[1] && q[2] == o[2] && abs(q[3] - o[3]) <= 2 && abs(q[0] - o[0]) <= 2;
-        }
-        if (!copy) s_slots[s_nslots++] = slot;
-    }
+    for (int slot = 0; slot < 64; ++slot)
+        if (oam[slot * 4] < 0xEF) s_slots[s_nslots++] = slot;
     if (order != 1) return;
     for (int i = 1; i < s_nslots; ++i) {
         int v = s_slots[i], j = i;
@@ -1393,9 +1374,7 @@ static void prepare(void)
         else if (s_midchr_hold > 0) --s_midchr_hold;
         if (s_midchr_hold > 0) return;
     }
-    s_merge_now = s_merge != 0;
     if (s_unlimit || smooth) s_have_comp = compose(s_unlimit ? s_order : 0);
-    s_merge_now = false;
     if (s_have_comp) gameover_flash_apply();
     if (s_have_comp && smooth) snapshot_sprites();
 }
@@ -1895,7 +1874,6 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "ScreenType"))     s_screen = s_screen_saved = clampi(v, 0, SCREEN_MODES - 1);
     else if (!strcmp(key, "Even60"))         s_even60 = s_even60_saved = v != 0;
     else if (!strcmp(key, "GameOverFlash"))  s_goflash = s_goflash_saved = clampi(v, 0, GOF_MODES - 1);
-    else if (!strcmp(key, "MergeCopies"))    s_merge = s_merge_saved = v != 0;
     else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "SteadyShots"))    s_shots = s_shots_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
@@ -1919,7 +1897,6 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "ScreenType = %d\n", s_screen_saved);
     fprintf(f, "Even60 = %d\n", s_even60_saved);
     fprintf(f, "GameOverFlash = %d\n", s_goflash_saved);
-    fprintf(f, "MergeCopies = %d\n", s_merge_saved);
     fprintf(f, "CharGlide = %d\n", s_glide_saved);
     fprintf(f, "SteadyShots = %d\n", s_shots_saved);
     fprintf(f, "EmuThread = %d\n", s_thread_saved);
@@ -2117,11 +2094,6 @@ static const RecompRuntimeUiItem s_menu[] = {
     { "ng1.order", "Picture", "Overlapping sprites",
       "Which sprite is in front where two overlap (with No sprite flicker on).",
       RECOMP_RUNTIME_UI_CHOICE, 0, 1, 1, ORDER_CHOICES, 2, NULL },
-    { "ng1.merge", "Picture", "Merge stacked copies",
-      "Some enemies fly in pairs on almost the same path (the 4-2 hawks), 1-2 pixels apart. A CRT blurred "
-      "them into one; on a sharp screen they look doubled. On: one of them is drawn while they overlap "
-      "(both are still there). Off: as the game draws them.",
-      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
     { "ng1.goflash", "Picture", "Game over flash",
       "After the last life the game flashes the background through bright colours for about 3 seconds "
       "before GAME OVER. Steady: the background stays as it was. As the game: the flashing colours.",
@@ -2173,7 +2145,6 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
     else if (key_is(it, "ng1.shake")) *out = s_shake;
     else if (key_is(it, "ng1.order")) *out = s_order;
     else if (key_is(it, "ng1.goflash")) *out = s_goflash;
-    else if (key_is(it, "ng1.merge")) *out = s_merge;
     else if (key_is(it, "ng1.crop")) *out = crop_preset();
     else return 0;
     return 1;
@@ -2205,7 +2176,6 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
     else if (key_is(it, "ng1.shake")) { s_shake = s_shake_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng1.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
     else if (key_is(it, "ng1.goflash")) { s_goflash = s_goflash_saved = clampi(v, 0, GOF_MODES - 1); s_gof_state = 0; s_prepared = -1; }
-    else if (key_is(it, "ng1.merge")) { s_merge = s_merge_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng1.crop")) {
         if (v < 0 || v > 2) return 0;              /* Custom: edit config.ini */
         s_crop = s_crop_saved = CROP_PRESETS[v];
