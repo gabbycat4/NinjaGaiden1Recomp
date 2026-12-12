@@ -113,6 +113,7 @@ menu:
 | Smooth motion | Character glide | **On** |
 | Smooth motion | Second core | **On** |
 | Picture | No sprite flicker | **On** |
+| Picture | Merge stacked copies | **On** (enemies flying in pairs 1-2 px apart, like the 4-2 hawks, drawn as one while they overlap) |
 | Picture | Game over flash | **Steady** (the background stays calm after the last life; As the game: the bright colour cycling) |
 | Picture | Edge crop | **Standard** |
 | Graphics | VSync | **Off** with FreeSync/G-Sync; **On** without |

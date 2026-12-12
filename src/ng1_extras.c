@@ -204,12 +204,31 @@ static bool in_front(const uint8_t *a, const uint8_t *b)
     return a[2] < b[2];
 }
 
+/* Merge stacked copies (config MergeCopies, menu Picture, default on;
+ * Dec 12): the 4-2 hawks fly in pairs on nearly the same path, the same
+ * tiles 0-2 px apart (birds2_oam.log: 426 frames on the same spot, 636 1 px
+ * apart). A CRT blurs that into one slightly thick hawk; the sharp 4x picture
+ * showed a double outline with the background through both wings' gaps.
+ * With it on, a sprite whose tile and attributes equal an earlier one's
+ * within 2 px is not drawn (both still exist in the game). Only for the
+ * picture you see: sprite_check compares the game's own order without it. */
+static int  s_merge_saved = 1, s_merge = 1;
+static bool s_merge_now;                    /* set around prepare's compose only */
+
 static void sprite_order(int order)
 {
     const uint8_t *oam = cyc_render_oam();
     s_nslots = 0;
-    for (int slot = 0; slot < 64; ++slot)
-        if (oam[slot * 4] < 0xEF) s_slots[s_nslots++] = slot;
+    for (int slot = 0; slot < 64; ++slot) {
+        const uint8_t *o = oam + slot * 4;
+        if (o[0] >= 0xEF) continue;
+        bool copy = false;
+        for (int k = 0; s_merge_now && k < s_nslots && !copy; ++k) {
+            const uint8_t *q = oam + s_slots[k] * 4;
+            copy = q[1] == o[1] && q[2] == o[2] && abs(q[3] - o[3]) <= 2 && abs(q[0] - o[0]) <= 2;
+        }
+        if (!copy) s_slots[s_nslots++] = slot;
+    }
     if (order != 1) return;
     for (int i = 1; i < s_nslots; ++i) {
         int v = s_slots[i], j = i;
@@ -588,7 +607,7 @@ enum { GL_MAX = 128, GL_GHOST_FRAMES = 2 };
  * (Contra draws every player shot only every other frame: in the recorded
  * Stage 1 the rifle bullet was in OAM on alternate frames 10,356 times and
  * on two frames in a row never). */
-typedef struct { int y, x; uint8_t tile, attr, age, small, blinker, still, anchor; } GlSprite;   /* still: frames at this screen spot (max 255); anchor: status-bar sprite */
+typedef struct { int y, x; uint8_t tile, attr, age, small, blinker, still, anchor, posechg; } GlSprite;   /* still: frames at this screen spot (max 255); anchor: status-bar sprite */
 static GlSprite s_gl_prev[GL_MAX];
 /* Each character's eased world motion (like the bands), across and up/down:
  * the soldiers walk in uneven 1,0,1,1,0 px steps, Ryu runs 1,2,1,2, falling
@@ -617,6 +636,20 @@ static bool     s_gl_ok[64];
  * birds): top held, rest glided - split by up to 4.6 px (split_harness). */
 static bool     s_hud_spr[64];
 static int      s_gl_age;   /* glide frames since smooth_reset (anchoring right after a reset) */
+/* Plain glide (Dec 12): an enemy (palette 1-3) whose character changed its
+ * whole picture (the no-agreement fallback) in the last POSE_HOLD frames is
+ * drawn at the game's spot on the eased scenery, with no glide of its own
+ * (as with Character glide off, but staying on its floor while the camera
+ * eases).
+ * The 4-2 hawk swaps a 16 and a 32 px tall pose every 3 frames while it
+ * swoops: the easing (tuned on Ryu's 1,2,1,2 run) drew it up to 6-7 px from
+ * the game's spot and jumped 2-6 px at the swaps (bird_harness: 965 jumps
+ * > 1 px in 5,717 pictures). With character glide off it looked "amazing"
+ * (user). A straight in-between of its step only halved the >4 px cases
+ * (461 -> 203), so these enemies get exactly what was tested. Ryu (palette
+ * 0), the lanterns and every other character keep the eased glide. */
+enum { POSE_HOLD = 12 };
+static bool     s_plain_glide[64];
 /* Camera lag. Ninja Gaiden places some objects (the item lanterns, tiles
  * $ED-$FB, and others) with the PREVIOUS frame's camera: the camera steps
  * 1,2,1,2 and a lantern standing still moves -2,-1,-2,-1 on screen, so on
@@ -721,6 +754,7 @@ static void glide_frame(bool on, int dx, int dy)
     memset(s_gdy, 0, sizeof(s_gdy));
     memset(s_gl_ok, 0, sizeof(s_gl_ok));
     memset(s_hud_spr, 0, sizeof(s_hud_spr));
+    memset(s_plain_glide, 0, sizeof(s_plain_glide));
     memset(s_gm, 0, sizeof(s_gm));
     memset(s_gmy, 0, sizeof(s_gmy));
     memset(s_glag, 0, sizeof(s_glag));
@@ -729,6 +763,7 @@ static void glide_frame(bool on, int dx, int dy)
     bool used[GL_MAX] = { false };
     int stillcnt[64] = { 0 };        /* per visible sprite: frames at this screen spot */
     bool anchv[64] = { false };      /* per visible sprite: anchored (status bar) */
+    int posecd[64] = { 0 };          /* per visible sprite: frames left of plain glide */
     bool cam_moving = dx != 0 || s_gl_dx1 != 0;
     s_spr_step = on ? sprite_cam_step(s_gl_dx2, s_gl_dx1, dx) : 0;
     s_spr_lead = on ? clampi(s_spr_lead + s_spr_step - dx, -3, 3) : 0;
@@ -828,6 +863,12 @@ static void glide_frame(bool on, int dx, int dy)
                 if (solid[i] && solid[j] && lagp[i] == lagp[j] && anch[i] == anch[j] && item_tile(oam[vis[i] * 4 + 1]) == item_tile(oam[vis[j] * 4 + 1]) &&
                     touching(oam + vis[i] * 4, oam + vis[j] * 4, h))
                     parent[gl_find(parent, i)] = gl_find(parent, j);
+        int gcd[64];                       /* per group root: plain-glide countdown carried over */
+        for (int r = 0; r < nv; ++r) gcd[r] = 0;
+        for (int i = 0; i < nv; ++i)
+            if (has[i] && s_gl_prev[from[i]].posechg > gcd[gl_find(parent, i)])
+                gcd[gl_find(parent, i)] = s_gl_prev[from[i]].posechg;
+        for (int r = 0; r < nv; ++r) if (gcd[r] > 0) --gcd[r];
         for (int r = 0; r < nv; ++r) {
             if (gl_find(parent, r) != r) continue;
             int m = 0, top = -1, topn = 0, pieces = 0;
@@ -930,7 +971,15 @@ static void glide_frame(bool on, int dx, int dy)
                         if (!bm.valid) { bm = s_gl_prev_m[bj]; bmy = s_gl_prev_my[bj]; lg = s_gl_prev_lag[bj]; }
                     }
                 }
-                if (!bm.valid || found * 2 < pieces) continue;
+                /* One linked piece is enough to keep the character's motion
+                 * (was: half of them). Dec 12, the 4-2 hawk: it swaps between
+                 * a 16 px and a 32 px tall pose every 3 frames; the tall one's
+                 * upper pieces are 22 px from anything of last frame, so 2 of
+                 * 6 linked, the hawk was drawn as just appeared - +3.3 px and
+                 * a stall at every swap (bird_harness). Only same-palette
+                 * pieces within GL_REACH link. */
+                if (!bm.valid || found == 0) continue;
+                gcd[r] = POSE_HOLD;                 /* changed its picture: plain glide for a while */
                 sx = motion_speed(&bm);
                 sy = bmy.valid ? motion_speed(&bmy) : 0;
                 /* Most pieces agree on the step to where a piece was last
@@ -965,6 +1014,11 @@ static void glide_frame(bool on, int dx, int dy)
                 s_gliding += sx != 0 || sy != 0;
             }
         }
+        for (int i = 0; i < nv; ++i) {
+            posecd[i] = gcd[gl_find(parent, i)];
+            const uint8_t *o = oam + vis[i] * 4;
+            s_plain_glide[vis[i]] = posecd[i] > 0 && (o[2] & 3) != 0 && s_gl_ok[vis[i]];
+        }
     }
     /* Next frame's list: this frame's sprites, then the ghosts. */
     GlSprite nxt[GL_MAX];
@@ -979,7 +1033,7 @@ static void glide_frame(bool on, int dx, int dy)
         uint8_t small = on && !s_solid[i], blink = 0;
         if (on && small && s_from[i] >= 0)
             blink = s_gl_prev[s_from[i]].age > 0 || s_gl_prev[s_from[i]].blinker;
-        nxt[n++] = (GlSprite){ o[0], o[3], o[1], o[2], 0, small, blink, (uint8_t)stillcnt[i], (uint8_t)anchv[i] };
+        nxt[n++] = (GlSprite){ o[0], o[3], o[1], o[2], 0, small, blink, (uint8_t)stillcnt[i], (uint8_t)anchv[i], (uint8_t)posecd[i] };
     }
     for (int j = 0; on && j < s_gl_prev_n && n < GL_MAX; ++j) {
         const GlSprite *p = &s_gl_prev[j];
@@ -1087,6 +1141,11 @@ static void sprite_glide_offset(int slot, double phase, double *gx, double *gy)
         return;
     }
     double q = 1.0 - phase;
+    if (s_plain_glide[slot]) {   /* an enemy changing its picture: the game's spot on the (eased) scenery, no own glide */
+        *gx = band_offset(s_cam_band, phase) + s_lagshift[slot];
+        *gy = band_offset_y(s_cam_band, phase);
+        return;
+    }
     const BandMotion *m = &s_gm[slot];
     double own = m->valid ? m->x - (m->d0 + m->v * phase) : s_gdx[slot] * q;
     own = own > SMOOTH_MAX_STEP ? SMOOTH_MAX_STEP : own < -SMOOTH_MAX_STEP ? -SMOOTH_MAX_STEP : own;
@@ -1334,7 +1393,9 @@ static void prepare(void)
         else if (s_midchr_hold > 0) --s_midchr_hold;
         if (s_midchr_hold > 0) return;
     }
+    s_merge_now = s_merge != 0;
     if (s_unlimit || smooth) s_have_comp = compose(s_unlimit ? s_order : 0);
+    s_merge_now = false;
     if (s_have_comp) gameover_flash_apply();
     if (s_have_comp && smooth) snapshot_sprites();
 }
@@ -1834,6 +1895,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "ScreenType"))     s_screen = s_screen_saved = clampi(v, 0, SCREEN_MODES - 1);
     else if (!strcmp(key, "Even60"))         s_even60 = s_even60_saved = v != 0;
     else if (!strcmp(key, "GameOverFlash"))  s_goflash = s_goflash_saved = clampi(v, 0, GOF_MODES - 1);
+    else if (!strcmp(key, "MergeCopies"))    s_merge = s_merge_saved = v != 0;
     else if (!strcmp(key, "CharGlide"))      s_glide = s_glide_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "SteadyShots"))    s_shots = s_shots_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "EmuThread"))      s_thread = s_thread_saved = clampi(v, 0, 1);
@@ -1857,6 +1919,7 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "ScreenType = %d\n", s_screen_saved);
     fprintf(f, "Even60 = %d\n", s_even60_saved);
     fprintf(f, "GameOverFlash = %d\n", s_goflash_saved);
+    fprintf(f, "MergeCopies = %d\n", s_merge_saved);
     fprintf(f, "CharGlide = %d\n", s_glide_saved);
     fprintf(f, "SteadyShots = %d\n", s_shots_saved);
     fprintf(f, "EmuThread = %d\n", s_thread_saved);
@@ -2054,6 +2117,11 @@ static const RecompRuntimeUiItem s_menu[] = {
     { "ng1.order", "Picture", "Overlapping sprites",
       "Which sprite is in front where two overlap (with No sprite flicker on).",
       RECOMP_RUNTIME_UI_CHOICE, 0, 1, 1, ORDER_CHOICES, 2, NULL },
+    { "ng1.merge", "Picture", "Merge stacked copies",
+      "Some enemies fly in pairs on almost the same path (the 4-2 hawks), 1-2 pixels apart. A CRT blurred "
+      "them into one; on a sharp screen they look doubled. On: one of them is drawn while they overlap "
+      "(both are still there). Off: as the game draws them.",
+      RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, NULL, 0, NULL },
     { "ng1.goflash", "Picture", "Game over flash",
       "After the last life the game flashes the background through bright colours for about 3 seconds "
       "before GAME OVER. Steady: the background stays as it was. As the game: the flashing colours.",
@@ -2105,6 +2173,7 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
     else if (key_is(it, "ng1.shake")) *out = s_shake;
     else if (key_is(it, "ng1.order")) *out = s_order;
     else if (key_is(it, "ng1.goflash")) *out = s_goflash;
+    else if (key_is(it, "ng1.merge")) *out = s_merge;
     else if (key_is(it, "ng1.crop")) *out = crop_preset();
     else return 0;
     return 1;
@@ -2136,6 +2205,7 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
     else if (key_is(it, "ng1.shake")) { s_shake = s_shake_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng1.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
     else if (key_is(it, "ng1.goflash")) { s_goflash = s_goflash_saved = clampi(v, 0, GOF_MODES - 1); s_gof_state = 0; s_prepared = -1; }
+    else if (key_is(it, "ng1.merge")) { s_merge = s_merge_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng1.crop")) {
         if (v < 0 || v > 2) return 0;              /* Custom: edit config.ini */
         s_crop = s_crop_saved = CROP_PRESETS[v];

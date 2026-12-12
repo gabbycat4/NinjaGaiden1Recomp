@@ -375,3 +375,53 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   Need a screenshot (Recomp Recorder mark).
 - Also reported: slowdown and a controller problem with the PS3 + PS4 pads
   both connected - no game.log/pacing for that run.
+
+## Dec 12, 2026: the 4-2 hawk (user's "birds: flickery / double images")
+
+- Recomp Recorder run NG1-2026-12-12_1602 (marks + screenshots), logs
+  birds2_oam.log / birds2_scroll.log. The hawk is palette 2 and swaps poses
+  every 3 frames: tiles ba/d6 (16 px tall, ~y 117) and e4/e6/ec/ee (32 px
+  tall, ~y 95); the game often lists each piece twice (same spot, sometimes
+  1 px apart). The purple/white streaks in the screenshots are background
+  clouds (no sprites there).
+- Cause: at a swap to the tall pose its upper pieces are 22 px from last
+  frame's pieces (GL_REACH 10): 2 of 6 linked, and the no-agreement fallback
+  needed half -> drawn as "just appeared" (scenery offset): +3.3 px then a
+  stall at every swap while the camera moved.
+- Fix: the fallback keeps the character's motion when at least one piece
+  links (same palette, within GL_REACH). tools/bird_harness.c: hawk jumps
+  > 1 px between pictures 132 -> 43, > 0.5 px 252 -> 179 (frames 3000-4159).
+  Regression (measure/, Acts 1-6): items 598, Ryu uneven 55, icon moves 156,
+  status-line splits ~4,760 - unchanged by this fix.
+- The game's own backward step at 3586 (139.5 -> 138.5) is real motion.
+- Second 4-2 run (RecompRuns/NG1-2026-12-12_1623, 8 marks): user "still
+  messed up, like the background blends in when the wings flap". Zoomed
+  screenshots: double outlines. Data (birds2_*.log of that run): hawks pal 2
+  attr 02/42 (no behind-background bit); the same tiles listed twice: 426
+  same spot, 636 1 px apart, 780 farther (two hawks). tools/dup_harness.c:
+  our glide keeps the copies together (5,424 of 5,440 pictures exactly the
+  game's distance) - the doubling is the game's: two hawks on nearly the same
+  path; a CRT blurred it, the sharp 4x picture shows a double outline.
+- MergeCopies (menu Picture -> Merge stacked copies, default on):
+  sprite_order skips a sprite equal in tile+attr to an earlier one within
+  2 px, only for prepare's compose (s_merge_now) - sprite_check still
+  compares the game's own sprites (else every merge would trigger the
+  30-frame NES-picture hold). Acts 1-6: 679 of 131,452 frames merge, nearly
+  all exact same-spot copies (items/lanterns: no visible change); a few
+  hundred 1-2 px item copies now draw single.
+- User A/B (Dec 12): --plain 1 better; --char-glide 0 "amazing"; the NES
+  sprite limit (--no-sprite-limit 0) did not help. MergeCopies made no
+  visible difference (kept: harmless). So the hawk problem was our glide.
+  tools/bird_harness.c (offsets): the eased glide drew the hawk up to 6-7 px
+  from the game's spot, 2-6 px jumps at pose swaps.
+- Fix "plain glide": a character whose whole picture changed (the
+  no-agreement fallback) gets a POSE_HOLD (12 frame) countdown, carried by
+  matched pieces (GlSprite.posechg); while it runs, an ENEMY (palette 1-3)
+  is drawn at the game's spot on the eased scenery, no own glide
+  (sprite_glide_offset: band offsets only). Ryu (pal 0) and lanterns keep
+  the eased glide. Tried first: straight in-between of the step (>4 px
+  461 -> 203) and the raw screen spot (slides against the floor while the
+  camera eases) - both dropped.
+  Hawk (pal 2): > 4 px from the game's spot 461 -> 2, mean 2.06 -> 1.12 px.
+  Green ninja (pal 3): 481 -> 366. Regression (measure/) unchanged: items
+  598, Ryu 55, icon 156, status-line splits ~4,600.
