@@ -18,3 +18,4 @@ build-appimage/
 *.AppImage
 old-appimages/
 *.ppm
+*.AppImage.sha256

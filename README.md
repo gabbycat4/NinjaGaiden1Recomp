@@ -6,25 +6,37 @@ recompiled to C and runs natively, cycle-accurate, at the speed of the real
 console, with additions the NES could never do:
 
 - **120 / 180 / 240 pictures a second.** In-between pictures for
-  high-refresh and FreeSync / G-Sync monitors, drawn at 4x resolution so
-  things can move a quarter of a NES pixel at a time.
+  high-refresh and FreeSync / G-Sync monitors at 4x resolution, so things
+  can move a quarter of a NES pixel at a time. The pictures are put
+  together on the **graphics card**, which keeps 240 steady even on modest
+  PCs.
+- **Monitor or TV, one switch.** *High-refresh monitor* (240, VSync off) or
+  *60 Hz TV* for a plasma or CRT (the TV's own 60, VSync on, whole-pixel
+  scaling sized to the screen). Tested on an i5 with a plasma TV: every
+  frame exactly one TV refresh.
 - **Smooth scrolling.** The NES camera moves 1.5 pixels a frame as a
-  1, 2, 1, 2 limp; here the scenery glides at an even speed. **Camera
-  easing** lets it speed up and slow down over a tenth of a second instead
-  of jumping from standing still to full speed in one frame, which the
-  fine fences of Act 1 showed as a flash.
+  1, 2, 1, 2 limp; here the scenery glides at an even speed, also at 60.
+  **Camera easing** (Softest+ by default) lets it speed up and slow down
+  over a sixth of a second instead of jumping from standing still to full
+  speed in one frame, which the fine fences of Act 1 showed as a flash.
 - **Steady lanterns and enemies.** The game places its objects with a
   camera rounded the other way from the scenery's, so on a NES the item
   lanterns wobble a pixel against the wall as you run. They are drawn where
   they belong.
 - **Character glide.** Ryu, the enemies and the bosses glide between the
   game's positions instead of hopping in uneven steps, also while Ryu's legs
-  change pose.
+  change pose. Characters jumping up to the status bar stay in one piece,
+  and enemies that keep changing their whole picture (the hawks of 4-2) are
+  drawn exactly where the game puts them.
+- **A calm game over.** After the last life the game cycles the background
+  through bright colours for three seconds; the background stays as it was
+  (menu: Game over flash).
 - **No sprite flicker.** Every sprite is drawn every frame (the NES can only
   draw 8 per line; up to 25 share a line in this game).
 - The **cinema scenes** are shown exactly as the NES drew them, an **edge
   crop** hides the NES's scrolling garbage, an in-game **settings menu**,
-  and save states with pictures.
+  save states with pictures, PS3 / PS4 / generic controllers, and the mouse
+  pointer hides itself while you play.
 
 Everything above changes only the picture; the game itself runs exactly as
 on a NES, slowdown included. Each feature can be switched off in the menu.
@@ -118,7 +130,7 @@ menu:
 | Graphics | VSync | **Off** with FreeSync/G-Sync; **On** without |
 | Display | Fullscreen | On (**F11** toggles) |
 
-Settings are saved in `config.ini` beside the program.
+Settings are saved in `config.ini` beside the program (beside the `.AppImage` file for the AppImage).
 
 ## Troubleshooting
 
@@ -134,10 +146,15 @@ Settings are saved in `config.ini` beside the program.
 - **The sound comes out of a PS4 controller:** a wired PS4 controller is also
   a sound card. Pick your speakers in your system's sound settings (Linux:
   set the controller's audio profile to *Off*).
-- **Windows SmartScreen** warns about an unknown publisher: *More info*,
-  then *Run anyway*.
-- **The AppImage won't start** on an older Linux: install FUSE 2
-  (`sudo apt install libfuse2`) or run it with `--appimage-extract-and-run`.
+- **The AppImage won't start:** it needs a current Linux (CachyOS, Arch,
+  the latest Fedora). On older systems (Ubuntu 22.04/24.04, Mint) build it
+  yourself (below). If FUSE is missing, run it with
+  `--appimage-extract-and-run`.
+- **The AppImage starts with different settings, or stutters at 240:** it
+  keeps `config.ini` next to the `.AppImage` file, and a fresh one has VSync
+  On. Give each game its own folder, and pick your Screen in the menu.
+- **On a plasma / CRT the game stutters at about 40 frames a second:** a
+  desktop compositor is syncing a second time; see "Monitor or TV?" above.
 - **Wrong ROM:** the game only accepts the USA release; other dumps are
   refused before the game starts.
 
@@ -157,6 +174,9 @@ cmake -S . -B build-play -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-play --parallel
 ./build-play/ng1recomp ninjagaiden.nes
 ```
+
+To make your own AppImage of it (CachyOS/Arch, with SDL inside):
+`bash tools/release/make_appimage.sh` (needs `patchelf`, `sdl2-compat`, `sdl3`).
 
 `--recursive` also downloads the engine and the menu (they are submodules).
 If you cloned without it, run `git submodule update --init --recursive`.
@@ -179,12 +199,14 @@ Keyboard and controllers are rebindable in the launcher's Controls page.
 ## Command line
 
 Every menu setting also has an option for one run (it does not change
-`config.ini`): `--present-rate N`, `--camera-easing 0|1|2`,
+`config.ini`): `--present-rate N`, `--camera-easing 0|1|2|3`,
 `--char-glide 0|1`, `--emu-thread 0|1`, `--screen-shake 0|1`,
 `--no-sprite-limit 0|1`, `--sprite-order 0|1`, `--overscan T,B,L,R`.
 `--plain 1` shows the engine's own picture for comparing. Developer logs:
 `--scroll-log FILE`, `--oam-log FILE`, `--ppu-log FILE`;
-`CYC_PACING_LOG=FILE` for picture timing.
+`CYC_PACING_LOG=FILE` for picture timing, `NG1_LAYER_CHECK=1` compares the
+graphics-card pictures with the CPU's (slow: only for testing),
+`CYC_GPU_LAYERS=0` draws every picture on the CPU as before.
 
 ## How it works
 
@@ -195,8 +217,9 @@ adds a presentation layer (`src/ng1_extras.c`) through the engine's
 - each frame the screen is split into **scroll bands** from the PPU's
   per-line scroll (the status bar and the playfield, split at line 56 by
   the game's sprite-0 hit); the playfield follows a moving average of the
-  game's camera (Gentle / Softest) or a 4-step average (Quick), and is
-  redrawn from the background alone at its smoothed position;
+  game's camera (6 / 8 / 10 frames for Gentle / Softest / Softest+) or a
+  4-step average (Quick), and is redrawn from the background alone at its
+  smoothed position;
 - sprites are matched frame to frame (by tile, flips and palette, then by
   position when a character changes its picture) and grouped into
   characters. Objects the game places with its other-rounded **sprite
@@ -207,11 +230,18 @@ adds a presentation layer (`src/ng1_extras.c`) through the engine's
   self-check compares the redrawn picture with the NES's own every frame
   and shows the NES's picture whenever they differ;
 - with a picture rate above 60, the next NES frame runs on a second core
-  while the in-between pictures are shown, so they stay evenly spaced.
+  while the in-between pictures are shown, so they stay evenly spaced;
+- **GPU layers:** once a frame the CPU builds a few native-size layers (the
+  scenery per scroll band, the sprites per gliding group, front and behind)
+  and the graphics card places them for every picture, so nothing is
+  redrawn 240 times a second;
+- the console is paced at its own 60.0988 frames a second on a monitor and
+  at the TV's exact rate (60.00 / 59.94, VSync as the clock) on a TV.
 
-`notes.txt` has the measurements behind each feature, and
-`tools/glide_harness.c` replays the smoothing on recorded play without a
-window, which is how every change was checked.
+`notes.txt` has the measurements behind each feature, and the harnesses in
+`tools/` (`glide_harness.c`, `split_harness.c`, `bird_harness.c`,
+`dup_harness.c`) replay the smoothing on recorded play without a window,
+which is how every change was checked.
 
 ## Help wanted
 
@@ -224,8 +254,8 @@ the second core is needed above 60. Optimizations in the engine are welcome.
   [recomp-ui](https://github.com/mstan/recomp-ui) by Matthew Stanley; their
   own licences apply (see the `nesrecomp` and `recomp-ui` folders). The engine
   submodule points at a fork with window additions (in-between pictures, the
-  second-core option and its thread placement, display-sized windows, a VSync
-  menu row).
+  second-core option and its thread placement, GPU layers, 60 Hz TV pacing,
+  generic controller layouts, display-sized windows, a VSync menu row).
 - This project's code is licensed under the PolyForm Noncommercial License
   1.0.0 (`LICENSE`): free to use, share and change; not to be sold.
 - *Ninja Gaiden* is © Koei Tecmo. This project is not affiliated with Koei
