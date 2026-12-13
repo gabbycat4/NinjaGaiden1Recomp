@@ -1,4 +1,15 @@
-## What's new in v1.1.0
+## What's new in v1.2.0
+
+- **Still softening: easy on the eyes on LED/LCD monitors** (new, on by
+  default). On a sharp monitor, scrolling pixel art looks slightly soft and
+  snaps to razor sharp the instant it stops: a flash at every start and
+  stop. Now, when the camera is still, the playfield is softened very
+  slightly, and the softening fades out as the camera speeds up and back in
+  as it slows, so the sharpness never jumps. The status bar stays sharp.
+  Menu Picture -> Still softening: Off / Light / Medium (default) / Strong.
+  Needs 120-240 pictures a second; the 60 Hz TV mode is unchanged.
+
+## v1.1.0
 
 - **Steadier 240 on the graphics card.** In-between pictures are now put
   together by the graphics card (GPU layers): the evenest picture timing so

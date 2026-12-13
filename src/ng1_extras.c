@@ -147,6 +147,9 @@ static int  s_glide_saved = 1, s_glide = 1;
 static int  s_thread_saved = 1, s_thread = 1;
 static int  s_shake_saved = 0, s_shake = 0;       /* ScreenShake: 1 as the game, 0 (default) steady */     /* EmuThread: next frame on a 2nd core during in-between pictures */
 static CycHostExtras s_extras;                     /* defined at the end */
+static int    s_soft_saved = 40, s_soft = 40;    /* StillSoften: % when still, 0 off; default 40 (Medium) since Dec 13 */
+static double s_soft_prev, s_soft_cur;           /* last frame's soften value, this frame's (0..1) */
+static int    s_soft_top_line;                   /* playfield's first NES line (status bar above stays sharp) */
 
 static FILE *s_scroll_log, *s_oam_log, *s_ppu_log;
 static long  s_frame;
@@ -1066,6 +1069,7 @@ static void smooth_reset(void)
     s_spr_step = s_spr_lead = 0;
     s_cam_dx = 0;
     s_phase = 0;
+    s_soft_prev = s_soft_cur = 0;
 }
 
 /* The frame's sprites and the PPU state they need, copied when the picture
@@ -1439,6 +1443,43 @@ static const uint32_t *present(void *ctx, int *width, int *height)
     return s_big;
 }
 
+/* ---- still softening (config StillSoften, menu Picture -> Still softening) ----
+ * From Final Fantasy Mystic Quest (Dec 10, ~/Projects/EasyOnTheEyes_StillSoften.txt).
+ * On an LED the picture looks a little soft while it scrolls (sample-and-hold:
+ * the eye follows the motion while each picture is held) and razor sharp the
+ * moment it stops: a small flash/blur at every start and stop - the Act 1
+ * fences. Still softening removes the switch from the other side: still, the
+ * playfield gets a very light blur (the engine's layer_soften: 3x3, 1-2-1);
+ * as the camera speeds up it fades out, and it fades back in as it slows.
+ * The speed is the SHOWN camera's (the eased band motion, s_bm[].v): with
+ * Softest+ it ramps over 10 frames, so the blur fades with it. A limit of
+ * a sixth of the strength per frame keeps it smooth with Quick easing, and
+ * in-between pictures blend from last frame's value to this one's. The
+ * status bar stays sharp (it never moves). Only with 120-240 pictures on the
+ * GPU layers; the 60 Hz TV mode doesn't need it (a plasma/CRT is as sharp
+ * moving as still). Env NG1_STILL_SOFT=0..100 overrides the setting. */
+static const double SOFT_SPEED_REF = 1.0;        /* px a frame of camera at which the blur is gone */
+
+static void soften_frame(void)
+{
+    s_soft_prev = s_soft_cur;
+    double strength = s_soft / 100.0, target = 0;
+    if (strength > 0 && s_present_rate > 60) {
+        double sp = 0;
+        if (s_cam_band >= 0 && s_bm[s_cam_band].valid)
+            sp = fmax(fabs(s_bm[s_cam_band].v), fabs(s_bmy[s_cam_band].v));
+        target = strength * (1.0 - fmin(1.0, sp / SOFT_SPEED_REF));
+    }
+    double lim = strength > 0 ? strength / 6.0 : 1.0;
+    double d = target - s_soft_cur;
+    s_soft_cur += d > lim ? lim : d < -lim ? -lim : d;
+    if (s_soft_cur < 0.001) s_soft_cur = 0;
+    /* the status bar: lines above the playfield band, when the game has one */
+    s_soft_top_line = 0;
+    for (int b = 1; b < s_nband; ++b)
+        if (s_band[b].start == HUD_SPLIT_LINE) { s_soft_top_line = HUD_SPLIT_LINE; break; }
+}
+
 /* ---- GPU layers (engine present_layers; ported from Mega Man 2, Dec 12) ----
  * draw_smooth drew every in-between picture on the CPU at 4x and the window
  * uploaded it whole, 4 times a frame. Now the CPU builds a few native-size
@@ -1753,6 +1794,11 @@ static int present_layers(void *ctx, CycLayer *layers, int max, int *width, int 
         s_ly_prep_seen = s_frame;
     }
     int n = s_ly_ok ? ly_layers(layers, max, width, height) : 0;
+    {   /* still softening for this picture (in-between: last frame's value -> this one's) */
+        double sf = s_soft_prev + (s_soft_cur - s_soft_prev) * s_phase;
+        s_extras.layer_soften = n > 0 && s_present_rate > 60 ? (float)sf : 0.0f;
+        s_extras.layer_soften_top = (s_soft_top_line - s_crop.top) * s_scale;
+    }
     if (n > 0 && s_ly_smooth) {
         bool vglide = false;
         for (int r = 0; r < s_ly_nrun && !vglide; ++r)
@@ -1880,6 +1926,7 @@ static void load_setting(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "ScreenShake"))    s_shake = s_shake_saved = clampi(v, 0, 1);
     else if (!strcmp(key, "CameraEasing"))   s_ease = s_ease_saved = clampi(v, 0, 3);
     else if (!strcmp(key, "HideMouse"))      s_hide_mouse = clampi(v, 0, 1);
+    else if (!strcmp(key, "StillSoften"))    s_soft = s_soft_saved = clampi(v, 0, 100);
     s_crop = s_crop_saved;
 }
 
@@ -1903,6 +1950,7 @@ static void save_settings(void *ctx, FILE *f)
     fprintf(f, "ScreenShake = %d\n", s_shake_saved);
     fprintf(f, "CameraEasing = %d\n", s_ease_saved);
     fprintf(f, "HideMouse = %d\n", s_hide_mouse);
+    fprintf(f, "StillSoften = %d\n", s_soft_saved);
 }
 
 /* Console pacing on a high-refresh monitor: plain 60.0988 frames a second,
@@ -1934,6 +1982,13 @@ static void power_on(void *ctx)
 {
     (void)ctx;
     ng1_pacing_default();
+    {
+        static int told;
+        const char *e = getenv("NG1_STILL_SOFT");
+        if (e && *e) s_soft = clampi(atoi(e), 0, 100);   /* this run only; config keeps its own */
+        if (!told++) fprintf(stderr, "[ng1] still softening %d%%%s\n", s_soft,
+                             s_soft ? (s_present_rate > 60 ? "" : " (off: needs 120-240 pictures a second)") : " (off)");
+    }
     s_frame = 0;
     s_prepared = -1;
     smooth_reset();
@@ -1957,6 +2012,7 @@ static void frame_end(void *ctx)
     s_phase = 0;
     s_extras.present_rate = (unsigned)s_present_rate;
     bands_frame();
+    soften_frame();
     gameover_flash_frame();
     glide_frame(s_nband > 0, s_cam_dx, s_cam_dy);
     static bool capture_on;
@@ -2046,6 +2102,8 @@ static const char *const RATE_CHOICES[] = { "60 (off)", "120", "180", "240" };
 static const int RATE_VALUES[] = { 0, 120, 180, 240 };
 static const char *const ORDER_CHOICES[] = { "Game's order", "Lower on screen in front" };
 static const char *const GOF_CHOICES[] = { "As the game", "Steady" };
+static const char *const SOFT_CHOICES[] = { "Off", "Light (30%)", "Medium (40%)", "Strong (50%)" };
+static const int SOFT_VALUES[] = { 0, 30, 40, 50 };
 static const char *const EASE_CHOICES[] = { "Quick", "Gentle", "Softest", "Softest+" };
 static const char *const SCREEN_CHOICES[] = { "High-refresh monitor (240)", "60 Hz TV (plasma, CRT)" };
 static const char *const CROP_CHOICES[] = { "Off", "Standard", "More", "Custom (config.ini)" };
@@ -2098,6 +2156,12 @@ static const RecompRuntimeUiItem s_menu[] = {
       "After the last life the game flashes the background through bright colours for about 3 seconds "
       "before GAME OVER. Steady: the background stays as it was. As the game: the flashing colours.",
       RECOMP_RUNTIME_UI_CHOICE, 0, GOF_MODES - 1, 1, GOF_CHOICES, GOF_MODES, NULL },
+    { "ng1.soft", "Picture", "Still softening",
+      "For LED/LCD monitors: when the screen is still, the playfield is softened very slightly; it fades "
+      "out as the camera speeds up and back in as it slows. Starting and stopping then never switches "
+      "the picture from soft (moving) to razor sharp (still) - the flash on the fences. The status bar "
+      "stays sharp. Needs 120-240 pictures a second. Off: always sharp.",
+      RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, SOFT_CHOICES, 4, SOFT_VALUES },
     { "ng1.crop", "Picture", "Edge crop",
       "Hides the screen edges where the NES draws scrolling garbage. Standard: 8 pixels.",
       RECOMP_RUNTIME_UI_CHOICE, 0, 3, 1, CROP_CHOICES, 4, NULL },
@@ -2145,6 +2209,10 @@ static int menu_get(void *ctx, const RecompRuntimeUiItem *it, int *out)
     else if (key_is(it, "ng1.shake")) *out = s_shake;
     else if (key_is(it, "ng1.order")) *out = s_order;
     else if (key_is(it, "ng1.goflash")) *out = s_goflash;
+    else if (key_is(it, "ng1.soft")) {
+        *out = 0;
+        for (int i = 0; i < 4; ++i) if (SOFT_VALUES[i] == s_soft) *out = SOFT_VALUES[i];
+    }
     else if (key_is(it, "ng1.crop")) *out = crop_preset();
     else return 0;
     return 1;
@@ -2176,6 +2244,7 @@ static int menu_set(void *ctx, const RecompRuntimeUiItem *it, int v)
     else if (key_is(it, "ng1.shake")) { s_shake = s_shake_saved = v != 0; s_prepared = -1; }
     else if (key_is(it, "ng1.order")) { s_order = s_order_saved = clampi(v, 0, 1); s_prepared = -1; }
     else if (key_is(it, "ng1.goflash")) { s_goflash = s_goflash_saved = clampi(v, 0, GOF_MODES - 1); s_gof_state = 0; s_prepared = -1; }
+    else if (key_is(it, "ng1.soft")) s_soft = s_soft_saved = clampi(v, 0, 100);
     else if (key_is(it, "ng1.crop")) {
         if (v < 0 || v > 2) return 0;              /* Custom: edit config.ini */
         s_crop = s_crop_saved = CROP_PRESETS[v];
@@ -2192,6 +2261,7 @@ static int menu_enabled(void *ctx, const RecompRuntimeUiItem *it)
     if (key_is(it, "ng1.glide") || key_is(it, "ng1.ease")) return smooth_rate();
     if (key_is(it, "ng1.even60")) return s_present_rate <= 60;
     if (key_is(it, "ng1.shots")) return smooth_rate() && s_glide;
+    if (key_is(it, "ng1.soft")) return s_present_rate > 60;
     return 1;
 }
 

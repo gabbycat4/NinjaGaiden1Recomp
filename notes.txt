@@ -442,3 +442,36 @@ is "too fast / uneven" at the fence; Ryu looks slightly uneven.
   sprite_check unaffected (it runs before). Not while the game-over hold
   shows its (already softened) background. Not yet seen by the user.
 - Removed again the same day: the user saw no difference at the gray wall; it is the original game's look on a sharp screen. Left as is.
+
+## Dec 13, 2026: Still softening (experiment, from Final Fantasy Mystic Quest)
+
+- Idea and FFMQ version: ~/Projects/EasyOnTheEyes_StillSoften.txt (user's
+  FFMQ verdict: 40% "perfect"). Different from "Soften fine patterns"
+  (Dec 12, removed): that was a fixed blur; this one follows the camera, so
+  the LED's soft-while-moving / sharp-when-still switch at starts and stops
+  is evened out from the still side.
+- Engine (nesrecomp submodule, on top of a24b60f): CycHostExtras gains two
+  fields at the END, layer_soften (0..1) and layer_soften_top (picture rows
+  above stay sharp). cyc_sdl.c layers_draw: when > 0.004 the layers are
+  composed into a picture-sized target S, then two half-pixel shifted copies
+  with linear filtering (2x2 average twice = 3x3 tent 1-2-1, no shaders:
+  SDL_Renderer), mixed into C by the amount, C drawn to the window
+  (nearest). Off / 0: exactly the old direct path. No render targets: logs
+  "[gpu layers] still softening: ..." once and stays off. Checked offscreen
+  on Mesa OpenGL: one white pixel -> 16/32/64 tent, 40% mix = 179 of 255.
+  (The picture's very first row/column get a half-strength edge: invisible.)
+- Game (ng1_extras.c "still softening"): soften_frame() in frame_end after
+  bands_frame: target = strength x (1 - min(1, shown camera speed / 1 px a
+  frame)), speed = |s_bm[cam].v| or |s_bmy[cam].v| (the EASED motion, so with
+  Softest+ the fade lasts ~7-10 frames), limited to strength/6 per frame;
+  in-between pictures blend last frame's value -> this frame's by phase.
+  Status bar (lines < 56 when the HUD split exists) stays sharp. Only with
+  PresentRate > 60 (TV mode: off). Cinema scenes count as still (softened).
+- Config StillSoften (default 0; 40 from Dec 13 after the user's test), menu Picture -> Still softening Off /
+  Light 30 / Medium 40 / Strong 50 (live). NG1_STILL_SOFT=0..100 overrides
+  for one run. stderr at start: "[ng1] still softening N%".
+- To judge: 1-1 / 2-1 fences, start and stop running; A/B by flipping the
+  menu row while standing still and running. Watch: Ryu soft when the camera
+  is locked (boss rooms), cinema text.
+- User's test (Dec 13): "this solves the issue" - default now Medium (40).
+  Released as v1.2.0 (README "Still softening" section, release notes).

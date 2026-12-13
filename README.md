@@ -28,6 +28,13 @@ console, with additions the NES could never do:
   change pose. Characters jumping up to the status bar stay in one piece,
   and enemies that keep changing their whole picture (the hawks of 4-2) are
   drawn exactly where the game puts them.
+- **Still softening: easy on the eyes on LED/LCD monitors.** On a sharp
+  monitor the picture looks a little soft while it scrolls and razor sharp
+  the instant it stops, so every start and stop flickers between the two.
+  Here the playfield is softened very slightly while the camera is still and
+  the softening fades out as the camera speeds up (and back in as it slows),
+  so the sharpness never jumps. The status bar stays sharp. See
+  "Still softening" below.
 - **A calm game over.** After the last life the game cycles the background
   through bright colours for three seconds; the background stays as it was
   (menu: Game over flash).
@@ -105,6 +112,36 @@ picture size to *Just Scan* / *Screen Fit* (no overscan). Plasma screens can
 keep a faint image of things that never move (the status bar): take breaks,
 and turn on the TV's pixel shift if it has one.
 
+## Still softening (easy on the eyes)
+
+If starting and stopping on an LED/LCD monitor gives you a flash, a blur or
+eye strain, this is for you.
+
+**Why it happens.** A CRT or plasma flashes each picture briefly, so a
+picture looks equally sharp moving or still. An LED/LCD *holds* each picture
+until the next one. While the screen scrolls your eyes follow the motion,
+and a held picture smears slightly across your retina: moving pixel art
+looks a little soft. The moment the camera stops, the smear is gone and the
+picture snaps to razor sharp. The switch, soft to sharp at every stop and
+sharp to soft at every start, is what reads as a flash. Fine patterns (Act
+1's fences) show it most.
+
+**What the game does.** Most fixes try to remove the softness while moving
+(strobing, black frames, more pictures per second); they help, but the jump
+stays. Still softening works from the other side: when the camera is still,
+the playfield gets a very light softening, close to how it looks while
+moving. As the camera speeds up, the softening fades out (the monitor's own
+motion softness takes over); as it slows down, it fades back in, over the
+same sixth of a second as the camera easing. So the sharpness never changes
+suddenly. The status bar never moves, so it stays sharp.
+
+Menu **Picture -> Still softening**: Off / Light (30%) / **Medium (40%,
+default)** / Strong (50%). It changes at once, so you can compare while
+standing on the fences. It needs 120-240 pictures a second; the 60 Hz TV
+mode leaves it off (a plasma or CRT doesn't need it). It works best with
+Camera easing Softest+. First built for our Final Fantasy Mystic Quest
+recomp.
+
 ## Recommended settings
 
 **Pick your screen first:** menu **Smooth motion -> Screen** (see "Monitor or TV?"
@@ -125,6 +162,7 @@ menu:
 | Smooth motion | Character glide | **On** |
 | Smooth motion | Second core | **On** |
 | Picture | No sprite flicker | **On** |
+| Picture | Still softening | **Medium (40%)** on an LED/LCD monitor (Light if it looks too soft, Off for always-sharp) |
 | Picture | Game over flash | **Steady** (the background stays calm after the last life; As the game: the bright colour cycling) |
 | Picture | Edge crop | **Standard** |
 | Graphics | VSync | **Off** with FreeSync/G-Sync; **On** without |
@@ -140,7 +178,8 @@ Settings are saved in `config.ini` beside the program (beside the `.AppImage` fi
   two busy threads on separate CPU cores by itself (`CYC_PIN=0` turns that
   off); on Windows, try 180 if 240 isn't steady.
 - **Starting and stopping looks like a flash on fine patterns:** set
-  Camera easing to Softest+ (the default).
+  Camera easing to Softest+ and Still softening to Medium (both the
+  defaults); try Strong if you still see it.
 - **The controller stops responding:** a controller that was connected for a
   long time can stop sending input: unplug it and plug it back in.
 - **The sound comes out of a PS4 controller:** a wired PS4 controller is also
